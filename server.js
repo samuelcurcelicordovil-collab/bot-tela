@@ -503,6 +503,7 @@ roomWss.on('error', (err) => registrar('ERRO NO WEBSOCKET', err && err.message))
 roomWss.on('connection', (ws) => {
   let myRoom = null;
   let myId = null;
+  let errosDoCliente = 0;
   // Um socket que da erro sem tratamento derruba o processo inteiro.
   ws.on('error', (err) => registrar('ERRO DE CONEXAO', err && err.message));
   ws.isAlive = true;
@@ -516,6 +517,16 @@ roomWss.on('connection', (ws) => {
     // Sem trafego, tuneis como o ngrok derrubam a conexao por ociosidade —
     // era uma das causas de "a conexao com o servidor caiu".
     if (msg.type === 'ping') { sendTo(ws, { type: 'pong' }); return; }
+
+    // Erro que aconteceu no navegador de alguem (ex.: a transmissao nao
+    // comecou). Vai para o registro do diagnostico. Limite por conexao para
+    // ninguem encher o registro.
+    if (msg.type === 'erro-cliente') {
+      if (errosDoCliente++ >= 15) return;
+      const quem = (myRoom && rooms.get(myRoom)?.get(myId)?.name) || '?';
+      registrar('ERRO NO SITE', [quem, msg.onde, msg.erro, msg.nav].map(v => String(v || '').slice(0, 300)).join(' | '));
+      return;
+    }
 
     if (msg.type === 'chat' && myRoom) {
       const room = rooms.get(myRoom);

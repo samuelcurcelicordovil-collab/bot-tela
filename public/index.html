@@ -713,7 +713,7 @@
   </div>
 
   <div id="netBanner">Conexão com o servidor caiu — reconectando automaticamente...</div>
-  <div id="somBanner"><span id="somBannerTexto"></span><button id="btnFecharSom">Entendi</button></div>
+  <div id="somBanner"><span id="somBannerTexto"></span><button id="btnSomAcao" style="display:none"></button><button id="btnFecharSom">Entendi</button></div>
   <div id="diagPanel"></div>
 
   <div id="stage">
@@ -2555,84 +2555,183 @@ function avisarSobreSom(display, temSom) {
       + 'clique em Trocar tela e escolha a JANELA do jogo.';
   }
   $('somBannerTexto').textContent = texto;
+  $('btnSomAcao').style.display = 'none';
   $('somBanner').classList.toggle('on', !!texto);
 }
 $('btnFecharSom').addEventListener('click', () => $('somBanner').classList.remove('on'));
 
-$('btnConfirmShare').addEventListener('click', async () => {
+$('btnConfirmShare').addEventListener('click', () => {
   const choice = audioChoice();
-  const wantMic = $('micOpt').checked;
   localStorage.setItem('botTelaSom', choice);
+  // Sem limite de resolucao o navegador captura no tamanho nativo do
+  // monitor (1440p, 4K...), o que estoura a internet de envio e faz a
+  // imagem travar do lado de quem assiste. Teto de 720p para todos.
+  localStorage.setItem('botTelaQualidade', $('qualSelect').value === '480' ? '480' : '720');
   $('shareBackdrop').classList.remove('open');
-
-  try {
-    // Sem limite de resolucao o navegador captura no tamanho nativo do
-    // monitor (1440p, 4K...), o que estoura a internet de envio e faz a
-    // imagem travar do lado de quem assiste.
-    // Teto de 720p para todos. Qualquer valor inesperado cai em 720.
-    const qual = $('qualSelect').value === '480' ? 480 : 720;
-    localStorage.setItem('botTelaQualidade', String(qual));
-    const video = {
-      frameRate: 30,
-      width: { max: qual === 480 ? 854 : 1280 },
-      height: { max: qual }
-    };
-
-    const display = await navigator.mediaDevices.getDisplayMedia(
-      opcoesDeCaptura(video, choice === 'display'));
-
-    // Reforco: o Chrome as vezes entrega a tela em resolucao nativa mesmo
-    // com o limite pedido acima. Aplicar de novo na faixa garante o teto.
-    try {
-      await display.getVideoTracks()[0].applyConstraints({
-        width: video.width, height: video.height, frameRate: 30
-      });
-    } catch (e) {
-      console.warn('nao consegui limitar a resolucao:', e.message);
-    }
-
-    // Ao compartilhar tela o Chrome assume "documento" e, faltando banda,
-    // segura a resolucao derrubando os fps (fica em 4 fps a 720p). Para jogo
-    // queremos o contrario: manter a fluidez e baixar a resolucao se precisar.
-    display.getVideoTracks()[0].contentHint = 'motion';
-
-    myStream = new MediaStream();
-    display.getVideoTracks().forEach(t => myStream.addTrack(t));
-
-    const audioTracks = [];
-    if (choice === 'display') {
-      display.getAudioTracks().forEach(t => audioTracks.push(t));
-      avisarSobreSom(display, audioTracks.length > 0);
-    }
-    if (choice === 'device') {
-      const id = $('deviceSelect').value;
-      const dev = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: id }, ...SOM_CRU, channelCount: 2 } });
-      dev.getAudioTracks().forEach(t => audioTracks.push(t));
-    }
-    if (wantMic) {
-      const mic = await navigator.mediaDevices.getUserMedia({ audio: true });
-      mic.getAudioTracks().forEach(t => audioTracks.push(t));
-    }
-    const mixed = mixToOneTrack(audioTracks);
-    if (audioCtx && audioCtx.state === 'suspended') await audioCtx.resume();
-    if (mixed) myStream.addTrack(mixed);
-
-    display.getVideoTracks()[0].addEventListener('ended', stopShare);
-
-    sharedInputTracks = [...display.getTracks(), ...audioTracks, mixed].filter(Boolean);
-    ultimaConfigShare = {
-      choice, wantMic,
-      deviceId: choice === 'device' ? $('deviceSelect').value : null
-    };
-
-    members.get(myPeerId).broadcasting = true;
-    if (ws && ws.readyState === ws.OPEN) ws.send(JSON.stringify({ type: 'broadcast-state', on: true }));
-    watchers.forEach(id => callPeer(id));
-    render();
-  } catch (err) {
-    console.warn('compartilhamento cancelado:', err.message);
-  }
+  comecarTransmissao(choice, $('micOpt').checked, $('deviceSelect').value);
 });
+
+function videoDaTransmissao() {
+  const qual = Number(localStorage.getItem('botTelaQualidade')) === 480 ? 480 : 720;
+  return { frameRate: 30, width: { max: qual === 480 ? 854 : 1280 }, height: { max: qual } };
+}
+
+// Pede a tela ao navegador. Se ele recusar as opcoes novas de som (navegador
+// diferente ou antigo), tenta de novo na hora so com o basico: o seletor
+// ainda nem abriu, entao o clique da pessoa continua valendo.
+async function capturarTela(video, comSom) {
+  try {
+    return await navigator.mediaDevices.getDisplayMedia(opcoesDeCaptura(video, comSom));
+  } catch (err) {
+    if (comSom && err && err.name === 'TypeError') {
+      reportarErro('opcoes de som recusadas', err);
+      return navigator.mediaDevices.getDisplayMedia({ video, audio: { ...SOM_CRU } });
+    }
+    throw err;
+  }
+}
+
+// Fechou o seletor sem escolher nada: nao e erro, nao precisa de aviso.
+function foiCancelado(err) {
+  return !!err && err.name === 'NotAllowedError' && !/system/i.test(err.message || '');
+}
+
+// Som extra (cabo virtual ou microfone). Se nao abrir, a transmissao segue
+// sem ele e a pessoa fica sabendo, em vez de tudo falhar calado.
+async function abrirSomExtra(constraints, nome, avisos) {
+  try {
+    const s = await navigator.mediaDevices.getUserMedia(constraints);
+    return s.getAudioTracks();
+  } catch (err) {
+    avisos.push(nome + ' não abriu (' + ((err && err.name) || 'erro') + ')');
+    reportarErro('som extra: ' + nome, err);
+    return [];
+  }
+}
+
+async function montarSom(display, choice, wantMic, deviceId, avisos) {
+  const audioTracks = [];
+  if (choice === 'display') display.getAudioTracks().forEach(t => audioTracks.push(t));
+  if (choice === 'device') {
+    audioTracks.push(...await abrirSomExtra(
+      { audio: { deviceId: { exact: deviceId }, ...SOM_CRU, channelCount: 2 } }, 'o som do cabo virtual', avisos));
+  }
+  if (wantMic) audioTracks.push(...await abrirSomExtra({ audio: true }, 'o microfone', avisos));
+  let mixed = null;
+  try {
+    mixed = mixToOneTrack(audioTracks);
+    if (audioCtx && audioCtx.state === 'suspended') await audioCtx.resume();
+  } catch (err) {
+    avisos.push('a mistura dos sons falhou (' + ((err && err.name) || 'erro') + ')');
+    reportarErro('mistura de som', err);
+    mixed = null;
+  }
+  return { audioTracks, mixed };
+}
+
+async function comecarTransmissao(choice, wantMic, deviceId) {
+  if (myStream) return;
+  const video = videoDaTransmissao();
+  let display;
+  try {
+    display = await capturarTela(video, choice === 'display');
+  } catch (err) {
+    if (!foiCancelado(err)) mostrarErroTransmissao(err, choice, false);
+    return;
+  }
+  const faixaVideo = display.getVideoTracks()[0];
+  try {
+    // Reforco: o Chrome as vezes entrega a tela em resolucao nativa mesmo
+    // com o limite pedido. Aplicar de novo na faixa garante o teto.
+    await faixaVideo.applyConstraints({ width: video.width, height: video.height, frameRate: 30 });
+  } catch (e) {
+    console.warn('nao consegui limitar a resolucao:', e.message);
+  }
+  // Ao compartilhar tela o Chrome assume "documento" e, faltando banda,
+  // segura a resolucao derrubando os fps. Para jogo queremos o contrario.
+  faixaVideo.contentHint = 'motion';
+
+  const avisos = [];
+  const { audioTracks, mixed } = await montarSom(display, choice, wantMic, deviceId, avisos);
+
+  // Enquanto o seletor estava aberto, outra transmissao pode ter comecado.
+  if (myStream) {
+    [...display.getTracks(), ...audioTracks, mixed].filter(Boolean).forEach(t => t.stop());
+    return;
+  }
+
+  myStream = new MediaStream();
+  myStream.addTrack(faixaVideo);
+  if (mixed) myStream.addTrack(mixed);
+  faixaVideo.addEventListener('ended', stopShare);
+  sharedInputTracks = [...display.getTracks(), ...audioTracks, mixed].filter(Boolean);
+  ultimaConfigShare = { choice, wantMic, deviceId: choice === 'device' ? deviceId : null };
+
+  const me = members.get(myPeerId);
+  if (me) me.broadcasting = true;
+  if (ws && ws.readyState === ws.OPEN) ws.send(JSON.stringify({ type: 'broadcast-state', on: true }));
+  watchers.forEach(id => callPeer(id));
+  render();
+
+  if (choice === 'display') avisarSobreSom(display, display.getAudioTracks().length > 0);
+  if (avisos.length) mostrarAviso('A transmissão começou, mas ' + avisos.join(' e ') + '. A imagem está indo normal.');
+}
+
+// Mostra na tela POR QUE a transmissao nao comecou (antes o erro ia so para o
+// console e a pessoa ficava sem saber de nada). O nome tecnico do erro vai no
+// fim, para dar para descobrir o que houve.
+function mostrarErroTransmissao(err, choice, trocando) {
+  reportarErro((trocando ? 'trocar tela' : 'transmitir') + ' (som: ' + choice + ')', err);
+  const nome = (err && err.name) || 'Erro';
+  const comSom = choice === 'display';
+  let texto;
+  if (nome === 'NotAllowedError') {
+    texto = 'O Windows ou o navegador bloqueou a captura da tela.';
+  } else if (nome === 'NotReadableError' || nome === 'AbortError') {
+    texto = comSom
+      ? 'O seu PC não conseguiu abrir a captura COM SOM. Tente sem som, ou mande o som do jogo pelo cabo virtual (Mais opções).'
+      : 'O seu PC não conseguiu capturar essa tela. Tente de novo ou escolha outra.';
+  } else if (nome === 'NotFoundError') {
+    texto = 'O navegador não achou nenhuma tela para capturar.';
+  } else {
+    texto = trocando ? 'A troca de tela não deu certo.' : 'A transmissão não começou.';
+  }
+  if (trocando) texto += ' A transmissão continua com a tela de antes.';
+  texto += ' (erro: ' + nome + (err && err.message ? ' — ' + err.message : '') + ')';
+  const podeSemSom = !trocando && choice !== 'none';
+  mostrarAviso(texto, podeSemSom
+    ? { rotulo: 'Transmitir sem som', fn: () => comecarTransmissao('none', false, null) }
+    : null);
+}
+
+// Faixa de aviso no topo. Com 'acao', mostra tambem um botao que faz algo.
+function mostrarAviso(texto, acao) {
+  $('somBannerTexto').textContent = texto;
+  const b = $('btnSomAcao');
+  b.style.display = acao ? '' : 'none';
+  b.textContent = acao ? acao.rotulo : '';
+  b.onclick = acao ? () => { $('somBanner').classList.remove('on'); acao.fn(); } : null;
+  $('somBanner').classList.add('on');
+}
+
+// Erros do site vao tambem para o registro do servidor (o diagnostico), para
+// dar para descobrir depois o que aconteceu no computador de alguem.
+let errosReportados = 0;
+function reportarErro(onde, err) {
+  console.warn(onde + ':', err);
+  if (errosReportados >= 15 || !ws || ws.readyState !== ws.OPEN) return;
+  errosReportados++;
+  const ua = navigator.userAgent;
+  const nav = (navigator.brave ? 'Brave ' : '')
+    + (ua.match(/(Edg|OPR|Chrome|Firefox|Version)\/[\d.]+/g) || []).join(' ')
+    + (/Windows/.test(ua) ? ' Windows' : /Android/.test(ua) ? ' Android' : /Linux/.test(ua) ? ' Linux' : /Mac/.test(ua) ? ' Mac' : '');
+  const texto = err && (err.name || err.message)
+    ? (err.name || 'Erro') + ': ' + (err.message || '')
+    : String(err);
+  ws.send(JSON.stringify({ type: 'erro-cliente', onde: String(onde).slice(0, 80), erro: texto.slice(0, 300), nav: nav.slice(0, 120) }));
+}
+window.addEventListener('error', e => reportarErro('erro solto', e.error || e.message));
+window.addEventListener('unhandledrejection', e => reportarErro('promessa rejeitada', e.reason));
 
 function callPeer(peerId) {
   if (peerId === myPeerId || !myStream) return;
@@ -2802,64 +2901,54 @@ function stopShare() {
 async function trocarTela() {
   if (!myStream || !ultimaConfigShare) return;
   const { choice, wantMic, deviceId } = ultimaConfigShare;
+  const video = videoDaTransmissao();
+  let display;
   try {
-    const qual = Number(localStorage.getItem('botTelaQualidade')) === 480 ? 480 : 720;
-    const video = {
-      frameRate: 30,
-      width: { max: qual === 480 ? 854 : 1280 },
-      height: { max: qual }
-    };
-
-    const display = await navigator.mediaDevices.getDisplayMedia(
-      opcoesDeCaptura(video, choice === 'display'));
-    const novoVideo = display.getVideoTracks()[0];
-    if (!novoVideo) return;
-
-    try {
-      await novoVideo.applyConstraints({ width: video.width, height: video.height, frameRate: 30 });
-    } catch (e) {
-      console.warn('não consegui limitar a resolução:', e.message);
-    }
-    novoVideo.contentHint = 'motion';
-    novoVideo.addEventListener('ended', stopShare);
-
-    // Remonta o áudio igual ao compartilhamento original.
-    const audioTracks = [];
-    if (choice === 'display') {
-      display.getAudioTracks().forEach(t => audioTracks.push(t));
-      avisarSobreSom(display, audioTracks.length > 0);
-    }
-    if (choice === 'device' && deviceId) {
-      const dev = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: deviceId }, ...SOM_CRU, channelCount: 2 } });
-      dev.getAudioTracks().forEach(t => audioTracks.push(t));
-    }
-    if (wantMic) {
-      const mic = await navigator.mediaDevices.getUserMedia({ audio: true });
-      mic.getAudioTracks().forEach(t => audioTracks.push(t));
-    }
-    const novoAudio = mixToOneTrack(audioTracks);
-    if (audioCtx && audioCtx.state === 'suspended') await audioCtx.resume();
-
-    // Troca as faixas em quem já está me assistindo (mantém bitrate/params).
-    await Promise.all([...outgoing.values()].map(async call => {
-      const pc = call.peerConnection;
-      if (!pc) return;
-      const vSender = pc.getSenders().find(s => s.track && s.track.kind === 'video');
-      if (vSender) await vSender.replaceTrack(novoVideo).catch(e => console.warn('replaceTrack vídeo:', e.message));
-      const aSender = pc.getSenders().find(s => s.track && s.track.kind === 'audio');
-      if (aSender) await aSender.replaceTrack(novoAudio || null).catch(e => console.warn('replaceTrack áudio:', e.message));
-    }));
-
-    // Descarta TODA a captura anterior (vídeo E áudio) e adota as faixas novas.
-    myStream.getTracks().forEach(t => myStream.removeTrack(t));
-    pararCapturaAtual();
-    sharedInputTracks = [...display.getTracks(), ...audioTracks, novoAudio].filter(Boolean);
-    myStream.addTrack(novoVideo);
-    if (novoAudio) myStream.addTrack(novoAudio);
-    render();
+    display = await capturarTela(video, choice === 'display');
   } catch (err) {
-    console.warn('troca de tela cancelada:', err.message);
+    if (!foiCancelado(err)) mostrarErroTransmissao(err, choice, true);
+    return;
   }
+  const novoVideo = display.getVideoTracks()[0];
+  // Parou de transmitir enquanto escolhia a tela nova: descarta a captura.
+  if (!novoVideo || !myStream) { display.getTracks().forEach(t => t.stop()); return; }
+
+  try {
+    await novoVideo.applyConstraints({ width: video.width, height: video.height, frameRate: 30 });
+  } catch (e) {
+    console.warn('não consegui limitar a resolução:', e.message);
+  }
+  novoVideo.contentHint = 'motion';
+  novoVideo.addEventListener('ended', stopShare);
+
+  // Remonta o áudio igual ao compartilhamento original.
+  const avisos = [];
+  const { audioTracks, mixed: novoAudio } = await montarSom(display, choice, wantMic, deviceId, avisos);
+  if (!myStream) {
+    [...display.getTracks(), ...audioTracks, novoAudio].filter(Boolean).forEach(t => t.stop());
+    return;
+  }
+
+  // Troca as faixas em quem já está me assistindo (mantém bitrate/params).
+  await Promise.all([...outgoing.values()].map(async call => {
+    const pc = call.peerConnection;
+    if (!pc) return;
+    const vSender = pc.getSenders().find(s => s.track && s.track.kind === 'video');
+    if (vSender) await vSender.replaceTrack(novoVideo).catch(e => console.warn('replaceTrack vídeo:', e.message));
+    const aSender = pc.getSenders().find(s => s.track && s.track.kind === 'audio');
+    if (aSender) await aSender.replaceTrack(novoAudio || null).catch(e => console.warn('replaceTrack áudio:', e.message));
+  }));
+
+  // Descarta TODA a captura anterior (vídeo E áudio) e adota as faixas novas.
+  myStream.getTracks().forEach(t => myStream.removeTrack(t));
+  pararCapturaAtual();
+  sharedInputTracks = [...display.getTracks(), ...audioTracks, novoAudio].filter(Boolean);
+  myStream.addTrack(novoVideo);
+  if (novoAudio) myStream.addTrack(novoAudio);
+  render();
+
+  if (choice === 'display') avisarSobreSom(display, display.getAudioTracks().length > 0);
+  if (avisos.length) mostrarAviso('A tela foi trocada, mas ' + avisos.join(' e ') + '. A imagem está indo normal.');
 }
 
 // ============================================================
