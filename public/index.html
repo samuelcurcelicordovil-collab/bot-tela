@@ -4,8 +4,10 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Bot Tela - LOL 2</title>
-<link rel="icon" type="image/png" href="lol2-logo-branco.png">
-<link rel="apple-touch-icon" href="lol2-logo-branco.png">
+<link rel="icon" type="image/png" href="icone-lol2-64.png">
+<link rel="apple-touch-icon" href="icone-lol2-180.png">
+<!-- Icone de metal guardado: lol2-logo-branco.png -->
+
 <!-- defer: baixam em paralelo e rodam depois da pagina montada, sem segurar
      a tela de entrada enquanto o CDN responde. Nada do script principal usa
      estes arquivos antes de a pessoa clicar em alguma coisa. -->
@@ -629,13 +631,17 @@
   /* ---------- PORTAL DE ENTRADA (clique na tela pra comecar) ---------- */
   #entrarBackdrop { cursor: pointer; background: rgba(0,0,0,.55); }
   .entrar-conteudo { text-align: center; transform: translateY(-10vh); }
-  .entrar-nome {
-    width: min(72vw, 340px); margin: 0 auto;
-    /* PNG com fundo removido de verdade (recorte por transparencia).
-       So inverte as cores: a arte e preta, aqui fica branca. */
-    filter: invert(1) drop-shadow(0 0 16px rgba(88, 101, 242, .5));
-  }
+  .entrar-nome { width: min(72vw, 340px); margin: 0 auto; }
   .entrar-nome img { display: block; width: 100%; height: auto; }
+  /* Logo de metal (guardada): PNG com fundo removido de verdade (recorte por
+     transparencia). So inverte as cores: a arte e preta, aqui fica branca. */
+  .entrar-nome.metal { filter: invert(1) drop-shadow(0 0 16px rgba(88, 101, 242, .5)); }
+  /* Logo atual: a montagem do LOL 2. E foto, entao vai com moldura e brilho. */
+  .entrar-nome.foto { width: min(64vw, 290px); }
+  .entrar-nome.foto img {
+    border-radius: 18px; border: 2px solid #3ba55c;
+    box-shadow: 0 0 30px rgba(88, 101, 242, .45), 0 14px 40px rgba(0, 0, 0, .6);
+  }
   .entrar-tagline {
     margin-top: 14px; font-size: .84rem; color: #9aa0a6; letter-spacing: .5px;
     min-height: 1.2em;
@@ -847,7 +853,9 @@
 <div class="backdrop open" id="entrarBackdrop">
   <div class="entrar-conteudo">
     <img src="lol2.png" alt="LOL 2" class="lol2 big" onerror="this.classList.add('missing')">
-    <div class="entrar-nome"><img src="lol2-logo.png" alt="LOL 2"></div>
+    <div class="entrar-nome foto"><img src="logo-lol2.webp" alt="LOL 2" width="604" height="636"></div>
+    <!-- Logo de metal guardada. Para voltar, troque a linha acima por:
+         <div class="entrar-nome metal"><img src="lol2-logo.png" alt="LOL 2"></div> -->
     <div class="entrar-tagline" id="entrarTagline"></div>
   </div>
   <div class="entrar-credito">By Iago Serafim and Samuel Cordovil</div>
