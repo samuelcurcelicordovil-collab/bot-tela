@@ -637,10 +637,33 @@
      transparencia). So inverte as cores: a arte e preta, aqui fica branca. */
   .entrar-nome.metal { filter: invert(1) drop-shadow(0 0 16px rgba(88, 101, 242, .5)); }
   /* Logo atual: a montagem do LOL 2. E foto, entao vai com moldura e brilho. */
-  .entrar-nome.foto { width: min(64vw, 290px); }
+  .entrar-nome.foto { width: min(64vw, 290px); position: relative; }
   .entrar-nome.foto img {
+    position: relative; z-index: 1;
     border-radius: 18px; border: 2px solid #3ba55c;
     box-shadow: 0 0 30px rgba(88, 101, 242, .45), 0 14px 40px rgba(0, 0, 0, .6);
+    transition: box-shadow .3s ease, border-color .3s ease;
+  }
+  /* Raios: desenhados num canvas ATRAS da logo e maior que ela, entao parecem
+     sair das bordas. Quem gera e o JS (iniciarRaiosDaLogo). */
+  #entrarBackdrop { overflow: hidden; }
+  .entrar-nome .raios {
+    position: absolute; left: -60%; top: -60%; width: 220%; height: 220%;
+    pointer-events: none; z-index: 0;
+  }
+  @keyframes logoTreme {
+    0%, 100% { transform: translate(0, 0) rotate(0); }
+    12% { transform: translate(-3px, 1px) rotate(-1.4deg); }
+    26% { transform: translate(3px, -2px) rotate(1.2deg); }
+    40% { transform: translate(-3px, 2px) rotate(-1deg); }
+    54% { transform: translate(2px, -1px) rotate(.8deg); }
+    68% { transform: translate(-2px, 1px) rotate(-.5deg); }
+    84% { transform: translate(1px, 0) rotate(.2deg); }
+  }
+  .entrar-nome.foto.tremendo img { animation: logoTreme .5s linear; }
+  .entrar-nome.foto.clarao img {
+    border-color: #a9c1ff;
+    box-shadow: 0 0 52px rgba(140, 170, 255, .95), 0 0 14px rgba(255, 255, 255, .75), 0 14px 40px rgba(0, 0, 0, .6);
   }
   .entrar-tagline {
     margin-top: 14px; font-size: .84rem; color: #9aa0a6; letter-spacing: .5px;
@@ -853,7 +876,7 @@
 <div class="backdrop open" id="entrarBackdrop">
   <div class="entrar-conteudo">
     <img src="lol2.png" alt="LOL 2" class="lol2 big" onerror="this.classList.add('missing')">
-    <div class="entrar-nome foto"><img src="logo-lol2.webp" alt="LOL 2" width="604" height="636"></div>
+    <div class="entrar-nome foto" id="logoEntrada"><canvas class="raios" aria-hidden="true"></canvas><img src="logo-lol2.webp" alt="LOL 2" width="604" height="636"></div>
     <!-- Logo de metal guardada. Para voltar, troque a linha acima por:
          <div class="entrar-nome metal"><img src="lol2-logo.png" alt="LOL 2"></div> -->
     <div class="entrar-tagline" id="entrarTagline"></div>
@@ -4181,6 +4204,151 @@ function pedirQualidades() {
       : n === 1 ? '1 pessoa online agora'
       : `${n} pessoas online agora`;
   } catch { /* sem internet ainda: deixa a tagline vazia mesmo */ }
+})();
+
+// ============================================================
+// Logo da entrada: de tempos em tempos ela treme e solta raios pelas bordas.
+// Os raios sao desenhados num canvas atras da logo, e so durante a descarga
+// (fora dela nao roda nada). Para sozinho quando a tela de entrada fecha.
+// ============================================================
+(function iniciarRaiosDaLogo() {
+  const logo = $('logoEntrada');
+  const portal = $('entrarBackdrop');
+  if (!logo || !portal) return;
+  // Nao desliga com "reduzir animacoes" do sistema: o PC do Samuel vem com
+  // isso ligado e a ideia e justamente a logo se mexer.
+  const canvas = logo.querySelector('.raios');
+  const img = logo.querySelector('img');
+  const ctx = canvas.getContext('2d');
+  const DURACAO = 340;    // ms de cada raio na tela
+  let raios = [];
+  let animando = false;
+  let proxima = null;
+
+  // Caminho em zigue-zague entre dois pontos: divide a reta ao meio e empurra
+  // o meio para o lado, de novo e de novo, cada vez menos.
+  function zigueZague(a, b, desvio, pts) {
+    if (desvio < 3) { pts.push(b); return; }
+    const meio = {
+      x: (a.x + b.x) / 2 + (Math.random() - .5) * desvio,
+      y: (a.y + b.y) / 2 + (Math.random() - .5) * desvio
+    };
+    zigueZague(a, meio, desvio / 2, pts);
+    zigueZague(meio, b, desvio / 2, pts);
+  }
+
+  function criarRaio(atraso) {
+    const c = canvas.getBoundingClientRect();
+    const r = img.getBoundingClientRect();
+    if (!c.width || !r.width) return;
+    // Ponto de saida: numa borda da logo, um pouco por dentro (escondido atras
+    // dela), e o raio vai para fora, meio torto.
+    const lado = Math.floor(Math.random() * 4);
+    const t = .1 + Math.random() * .8;
+    const x0 = r.left - c.left, y0 = r.top - c.top;
+    const pontos = [
+      { x: x0 + r.width * t, y: y0 + 8, ang: -Math.PI / 2 },
+      { x: x0 + r.width - 8, y: y0 + r.height * t, ang: 0 },
+      { x: x0 + r.width * t, y: y0 + r.height - 8, ang: Math.PI / 2 },
+      { x: x0 + 8, y: y0 + r.height * t, ang: Math.PI }
+    ];
+    const s = pontos[lado];
+    const ang = s.ang + (Math.random() - .5) * 1.4;
+    const comp = r.width * (.32 + Math.random() * .28);
+    const fim = { x: s.x + Math.cos(ang) * comp, y: s.y + Math.sin(ang) * comp };
+    const tronco = [{ x: s.x, y: s.y }];
+    zigueZague(tronco[0], fim, comp * .35, tronco);
+    // Um ou dois galhos finos saindo do meio do tronco.
+    const galhos = [];
+    const nGalhos = Math.random() < .7 ? 1 + Math.floor(Math.random() * 2) : 0;
+    for (let i = 0; i < nGalhos; i++) {
+      const base = tronco[Math.floor(tronco.length * (.35 + Math.random() * .4))];
+      const a2 = ang + (Math.random() < .5 ? -1 : 1) * (.4 + Math.random() * .6);
+      const c2 = comp * (.25 + Math.random() * .25);
+      const g = [{ x: base.x, y: base.y }];
+      zigueZague(g[0], { x: base.x + Math.cos(a2) * c2, y: base.y + Math.sin(a2) * c2 }, c2 * .4, g);
+      galhos.push(g);
+    }
+    raios.push({ tronco, galhos, inicio: performance.now() + atraso });
+  }
+
+  function tracar(pts) {
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+    ctx.stroke();
+  }
+
+  // Pisca como raio de verdade: acende, quase apaga, acende de novo e some.
+  function brilho(t) {
+    if (t < 60) return 1;
+    if (t < 110) return .2;
+    if (t < 170) return .95;
+    return Math.max(0, 1 - (t - 170) / (DURACAO - 170));
+  }
+
+  function quadro(agora) {
+    const dpr = window.devicePixelRatio || 1;
+    const w = Math.round(canvas.clientWidth * dpr), h = Math.round(canvas.clientHeight * dpr);
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, canvas.clientWidth, canvas.clientHeight);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    raios = raios.filter(r => agora - r.inicio < DURACAO);
+    for (const r of raios) {
+      const t = agora - r.inicio;
+      if (t < 0) continue;
+      ctx.globalAlpha = brilho(t);
+      // Brilho azul largo por baixo, nucleo branco fino por cima.
+      ctx.shadowColor = '#7aa2ff';
+      ctx.shadowBlur = 18;
+      ctx.strokeStyle = 'rgba(150, 180, 255, .9)';
+      ctx.lineWidth = 4;
+      tracar(r.tronco);
+      ctx.lineWidth = 2;
+      r.galhos.forEach(tracar);
+      ctx.shadowBlur = 6;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.6;
+      tracar(r.tronco);
+      ctx.lineWidth = .9;
+      r.galhos.forEach(tracar);
+    }
+    ctx.globalAlpha = 1;
+    if (raios.length) requestAnimationFrame(quadro);
+    else animando = false;
+  }
+
+  function descarga() {
+    if (document.hidden || !portal.classList.contains('open')) return;
+    const n = 2 + Math.floor(Math.random() * 3);
+    for (let i = 0; i < n; i++) criarRaio(i === 0 ? 0 : Math.random() * 160);
+    logo.classList.remove('tremendo');
+    void logo.offsetWidth; // recomeca a tremida
+    logo.classList.add('tremendo', 'clarao');
+    setTimeout(() => logo.classList.remove('clarao'), 220);
+    setTimeout(() => logo.classList.remove('tremendo'), 520);
+    if (!animando) { animando = true; requestAnimationFrame(quadro); }
+  }
+
+  function agendar() {
+    clearTimeout(proxima);
+    if (!portal.classList.contains('open')) return;
+    proxima = setTimeout(() => { descarga(); agendar(); }, 1400 + Math.random() * 2200);
+  }
+
+  // Passar o mouse na logo tambem solta uma descarga.
+  let ultimaPorMouse = 0;
+  img.addEventListener('mouseenter', () => {
+    if (performance.now() - ultimaPorMouse < 700) return;
+    ultimaPorMouse = performance.now();
+    descarga();
+  });
+
+  // Quando a tela de entrada fecha, para de agendar; se abrir de novo, volta.
+  new MutationObserver(agendar).observe(portal, { attributes: true, attributeFilter: ['class'] });
+  setTimeout(() => { descarga(); agendar(); }, 600);
 })();
 
 // Portal de entrada: so comeca a checar senha/nome/sala depois do clique.
