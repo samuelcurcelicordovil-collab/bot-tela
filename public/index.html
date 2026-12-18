@@ -2322,6 +2322,7 @@ function handleMsg(msg) {
     assistindo.delete(msg.peerId);
     qualidadeEnviada.delete(msg.peerId);
     qualidadePedida.delete(msg.peerId);
+    envioDe.delete(msg.peerId);
     render();
   }
 
@@ -2343,6 +2344,12 @@ function handleMsg(msg) {
     if (m) m.camOn = msg.on;
     if (!msg.on) camStreams.delete(msg.peerId);
     render();
+  }
+
+  // Como sai a copia da transmissao de alguem que vem para mim (e o que a segura).
+  if (msg.type === 'envio-stats') {
+    envioDe.set(msg.from, { ...msg, quando: Date.now() });
+    return;
   }
 
   // Quem me assiste pediu outra qualidade da minha transmissao (miniatura ou cheia).
@@ -2770,6 +2777,7 @@ function callPeer(peerId) {
   if (old) old.close();
   const call = peer.call(peerId, myStream);
   outgoing.set(peerId, call);
+  call.ajustadoEm = Date.now();
   priorizarFluidez(call);
   ajustarSom(call);
 }
@@ -2806,6 +2814,8 @@ async function aplicarQualidade(call) {
     p.encodings[0].maxFramerate = mini ? 20 : 30;
     p.degradationPreference = 'maintain-framerate';
     await sender.setParameters(p);
+    // A imagem recomeca baixa e sobe de novo: conta a partir daqui.
+    call.ajustadoEm = Date.now();
   } catch (e) {
     console.warn('nao consegui ajustar a qualidade:', e.message);
   }
@@ -3475,7 +3485,19 @@ async function lerEstatisticas() {
   let nivel = 'boa';
   if (perdaAgora > 1.5 || (comMovimento && fps > 0 && fps < 20) || (altura > 0 && altura < 400)) nivel = 'instavel';
   if (perdaAgora > 5 || (comMovimento && fps > 0 && fps < 12)) nivel = 'ruim';
-  pintarQualidade(nivel, { boa: 'Boa', instavel: 'Instável', ruim: 'Ruim' }[nivel], partes.join('  ·  '));
+  let rotulo = { boa: 'Boa', instavel: 'Instável', ruim: 'Ruim' }[nivel];
+  // Imagem borrada porque quem transmite teve que baixar a resolucao: diz o porque.
+  const porque = motivoDoBorrado(alvo, altura);
+  if (porque && porque.subindo) {
+    if (nivel === 'instavel') nivel = 'medindo';
+    if (nivel === 'medindo') rotulo = porque.curto;
+    partes.unshift(porque.longo);
+  } else if (porque) {
+    if (nivel === 'boa') nivel = 'instavel';
+    rotulo = 'Baixa: ' + porque.curto;
+    partes.unshift(porque.longo);
+  }
+  pintarQualidade(nivel, rotulo, partes.join('  ·  '));
 }
 
 // O selo mostra uma palavra (Boa, Instavel, Ruim). Clicar abre os numeros,
@@ -3518,18 +3540,22 @@ async function lerEnvio() {
     const pc = call.peerConnection;
     if (!pc) continue;
     const st = await pc.getStats();
-    st.forEach(r => {
-      if (r.type !== 'outbound-rtp' || r.kind !== 'video') return;
-      const ant = ultimoEnvio.get(peerId);
-      if (ant && r.timestamp > ant.ts) {
-        const kbps = ((r.bytesSent - ant.bytes) * 8) / ((r.timestamp - ant.ts) / 1000) / 1000;
-        totalKbps += kbps;
-      }
-      ultimoEnvio.set(peerId, { bytes: r.bytesSent, ts: r.timestamp });
-      const f = Math.round(r.framesPerSecond || 0);
-      if (fpsMin === null || f < fpsMin) fpsMin = f;
-      if (r.frameWidth) { largura = r.frameWidth; altura = r.frameHeight; }
+    let r = null, par = null;
+    st.forEach(s => {
+      if (s.type === 'outbound-rtp' && s.kind === 'video') r = s;
+      if (s.type === 'candidate-pair' && (s.state === 'succeeded' || s.nominated) && s.availableOutgoingBitrate) par = s;
     });
+    if (!r) continue;
+    const ant = ultimoEnvio.get(peerId);
+    if (ant && r.timestamp > ant.ts) {
+      const kbps = ((r.bytesSent - ant.bytes) * 8) / ((r.timestamp - ant.ts) / 1000) / 1000;
+      totalKbps += kbps;
+    }
+    ultimoEnvio.set(peerId, { bytes: r.bytesSent, ts: r.timestamp });
+    const f = Math.round(r.framesPerSecond || 0);
+    if (fpsMin === null || f < fpsMin) fpsMin = f;
+    if (r.frameWidth) { largura = r.frameWidth; altura = r.frameHeight; }
+    contarComoSai(peerId, call, r, par);
   }
 
   const partes = ['enviando ' + Math.round(totalKbps) + ' kbps para ' + outgoing.size];
@@ -3538,6 +3564,61 @@ async function lerEnvio() {
   badge.textContent = partes.join('  ·  ');
   badge.className = 'stats' + (fpsMin !== null && fpsMin < 12 ? ' ruim' : '');
   badge.style.display = '';
+}
+
+// Conta para quem me assiste como a imagem SAI daqui e o que a esta segurando
+// (o navegador diz: 'bandwidth' = internet, 'cpu' = processador). Assim o selo
+// de qualidade de quem assiste consegue dizer o porque. E se a imagem estiver
+// saindo ruim por um tempo, avisa a mim mesmo, que sou quem pode resolver.
+const SUBINDO_S = 25;             // segundos que a imagem pode levar subindo
+const envioLimitado = new Map();   // quem me assiste -> leituras seguidas saindo ruim
+let ultimoAvisoDeEnvio = 0;
+
+function contarComoSai(peerId, call, saida, par) {
+  const motivo = saida.qualityLimitationReason || 'none';
+  // Toda transmissao comeca baixa e leva uns 15-20s subindo ate o teto,
+  // enquanto o navegador mede a internet. Isso nao e problema.
+  const idade = Math.round((Date.now() - (call.ajustadoEm || 0)) / 1000);
+  const altura = saida.frameHeight || 0;
+  const faixa = myStream && myStream.getVideoTracks()[0];
+  const cheia = (faixa && faixa.getSettings().height) || 720;
+  const banda = par && par.availableOutgoingBitrate ? Math.round(par.availableOutgoingBitrate / 1000) : 0;
+  if (ws && ws.readyState === ws.OPEN) {
+    ws.send(JSON.stringify({
+      type: 'sender-stats', target: peerId, motivo,
+      largura: saida.frameWidth || 0, altura, cheia, idade,
+      fps: Math.round(saida.framesPerSecond || 0), banda, espectadores: outgoing.size
+    }));
+  }
+  // Miniatura e pequena de proposito: nao conta como problema.
+  const ruim = idade >= SUBINDO_S && (motivo === 'cpu' || motivo === 'bandwidth') && altura > 0 && altura < cheia * .6
+    && qualidadePedida.get(peerId) !== 'mini';
+  const seguidas = ruim ? (envioLimitado.get(peerId) || 0) + 1 : 0;
+  envioLimitado.set(peerId, seguidas);
+  if (seguidas < 4 || Date.now() - ultimoAvisoDeEnvio < 180000) return;
+  ultimoAvisoDeEnvio = Date.now();
+  const nome = (members.get(peerId) || {}).name || 'alguém';
+  mostrarAviso(motivo === 'cpu'
+    ? `Sua transmissão está chegando borrada para ${nome}: o seu PC está no limite (o navegador codifica uma cópia da imagem para cada pessoa assistindo, agora ${outgoing.size}). Feche programas pesados, ou pare e transmita de novo em 480p (Mais opções).`
+    : `Sua transmissão está chegando borrada para ${nome}: a internet não está dando conta${banda ? ' (só ' + banda + ' kbps livres)' : ''}, e o envio é multiplicado por quem assiste (${outgoing.size}). Pare downloads, ou pare e transmita de novo em 480p (Mais opções).`);
+}
+
+// O outro lado: o que quem transmite contou sobre a copia que vem para mim.
+const envioDe = new Map(); // quem transmite -> { motivo, altura, cheia, ..., quando }
+
+function motivoDoBorrado(alvo, alturaRecebida) {
+  const e = envioDe.get(alvo);
+  if (!e || Date.now() - e.quando > 7000) return null;
+  if (e.motivo !== 'cpu' && e.motivo !== 'bandwidth') return null;
+  const altura = alturaRecebida || e.altura;
+  if (!altura || !e.cheia || altura >= e.cheia * .85) return null;
+  if (e.idade < SUBINDO_S) {
+    return { subindo: true, curto: 'Subindo a qualidade', longo: `toda transmissão começa baixa e sobe até ${e.cheia}p em uns 20 segundos` };
+  }
+  const nome = (members.get(alvo) || {}).name || 'quem transmite';
+  return e.motivo === 'cpu'
+    ? { curto: 'PC de quem transmite', longo: `o PC de ${nome} está no limite e baixou a imagem de ${e.cheia}p para ${altura}p (manda para ${e.espectadores || 1})` }
+    : { curto: 'internet fraca', longo: `a conexão de ${nome} até você não dá conta${e.banda ? ' (' + e.banda + ' kbps)' : ''}, e a imagem caiu de ${e.cheia}p para ${altura}p (manda para ${e.espectadores || 1})` };
 }
 
 function iniciarEstatisticas() {

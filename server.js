@@ -817,6 +817,23 @@ roomWss.on('connection', (ws) => {
       return;
     }
 
+    // Quem transmite conta a quem assiste como a imagem esta saindo e o que
+    // a esta segurando (PC ou internet), para o selo de qualidade explicar.
+    if (msg.type === 'sender-stats' && myRoom) {
+      const room = rooms.get(myRoom);
+      const target = room && room.get(msg.target);
+      if (target && room.get(myId)) {
+        const num = v => Math.max(0, Math.min(100000, Math.round(Number(v) || 0)));
+        sendTo(target.ws, {
+          type: 'envio-stats', from: myId,
+          motivo: ['cpu', 'bandwidth', 'other', 'none'].includes(msg.motivo) ? msg.motivo : 'none',
+          largura: num(msg.largura), altura: num(msg.altura), cheia: num(msg.cheia), idade: num(msg.idade),
+          fps: num(msg.fps), banda: num(msg.banda), espectadores: num(msg.espectadores)
+        });
+      }
+      return;
+    }
+
     // Assinatura sob demanda: ninguem recebe video sem pedir.
     // O espectador avisa "quero ver o fulano" e o servidor repassa pro fulano,
     // que so entao inicia a chamada. E assim que o Discord funciona — voce nao
