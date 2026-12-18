@@ -408,8 +408,8 @@
     #salaView:fullscreen #palco { flex: 1; aspect-ratio: auto; }
     #salaView.foco #mosaico { height: 88px; }
     /* Barra do destaque enxuta: no celular o volume e nos botoes do aparelho. */
-    #btnShowCam span, #volRange { display: none; }
-    #btnShowCam { padding: 8px; }
+    #btnShowCam span, #btnNitidez span, #volRange { display: none; }
+    #btnShowCam, #btnNitidez { padding: 8px; }
   }
 
   /* ---------- BRILHO NA BORDA (segue o mouse, tipo Aceternity) ---------- */
@@ -442,8 +442,10 @@
   }
 
   /* ---------- ASSISTINDO ---------- */
-  #btnShowCam.on { background: #3c45a5; }
-  #btnShowCam.on:hover { background: #4752c4; }
+  #btnShowCam.on, #btnNitidez.on { background: #3c45a5; }
+  #btnShowCam.on:hover, #btnNitidez.on:hover { background: #4752c4; }
+  /* A imagem esta chegando pequena: o botao Nitidez se destaca. */
+  #btnNitidez.sugerido:not(.on) { box-shadow: inset 0 0 0 1.5px #f0b232; color: #f0b232; }
   .watchbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .watchbar .who { font-weight: 600; }
   .live-badge { background: #da373c; border-radius: 4px; padding: 2px 7px;
@@ -752,6 +754,7 @@
         <span class="who" id="watchWho"></span>
         <div class="spacer"></div>
         <span id="statsBadge" class="sinal" role="button" tabindex="0" style="display:none"><span class="barras"><i></i><i></i><i></i></span><span class="rot"></span><span class="det"></span></span>
+        <button class="ghost" id="btnNitidez" style="display:none"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="3"/></svg><span>Nitidez</span></button>
         <button class="ghost" id="btnShowCam" style="display:none"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg><span>Câmera por cima</span></button>
         <span class="volctl" id="volCtl" title="Volume (teclas ↑ e ↓)">
           <button class="ghost" id="btnMute"></button>
@@ -1152,6 +1155,11 @@ const quadros = new Map();      // chave -> quadro (criado uma vez; depois so mu
 const assistindo = new Set();   // transmissoes que eu abri: continuam rodando na grade e na fileira
 const qualidadeEnviada = new Map(); // transmissao -> qualidade que ja pedi ('cheia' | 'mini')
 const qualidadePedida = new Map();  // quem me assiste -> qualidade que pediu da MINHA transmissao
+// Nitidez: quando falta PC ou internet, o normal e baixar a resolucao para
+// manter a imagem fluida (bom para jogo). Com Nitidez, a copia de quem pediu
+// fica nitida e perde quadros por segundo (bom para site, texto, tela parada).
+const nitidezPedida = new Map();    // quem me assiste -> pediu nitidez da MINHA transmissao
+const nitidezMinha = new Map();     // transmissao que assisto -> eu quero ela nitida
 let fileiraEscondida = localStorage.getItem('botTelaFileira') === 'escondida';
 
 const camPref = Object.assign(
@@ -2322,6 +2330,8 @@ function handleMsg(msg) {
     assistindo.delete(msg.peerId);
     qualidadeEnviada.delete(msg.peerId);
     qualidadePedida.delete(msg.peerId);
+    nitidezPedida.delete(msg.peerId);
+    nitidezMinha.delete(msg.peerId);
     envioDe.delete(msg.peerId);
     render();
   }
@@ -2355,6 +2365,7 @@ function handleMsg(msg) {
   // Quem me assiste pediu outra qualidade da minha transmissao (miniatura ou cheia).
   if (msg.type === 'quality-request') {
     qualidadePedida.set(msg.from, msg.nivel === 'mini' ? 'mini' : 'cheia');
+    nitidezPedida.set(msg.from, !!msg.nitidez);
     const c = outgoing.get(msg.from);
     if (c) priorizarFluidez(c);
     return;
@@ -2812,7 +2823,7 @@ async function aplicarQualidade(call) {
     p.encodings[0].maxBitrate = mini ? BITRATE_MINI : BITRATE_720P;
     p.encodings[0].scaleResolutionDownBy = mini ? escalaMini(sender.track) : 1;
     p.encodings[0].maxFramerate = mini ? 20 : 30;
-    p.degradationPreference = 'maintain-framerate';
+    p.degradationPreference = nitidezPedida.get(call.peer) ? 'maintain-resolution' : 'maintain-framerate';
     await sender.setParameters(p);
     // A imagem recomeca baixa e sobe de novo: conta a partir daqui.
     call.ajustadoEm = Date.now();
@@ -3408,6 +3419,14 @@ function mountCam(overlay, peerId) {
 
 // Liga/desliga a camera por cima da transmissao em destaque. Vale para todas
 // as transmissoes e fica guardado no navegador.
+$('btnNitidez').addEventListener('click', () => {
+  const tf = focoTela();
+  if (!tf || tf === myPeerId) return;
+  if (nitidezMinha.get(tf)) nitidezMinha.delete(tf); else nitidezMinha.set(tf, true);
+  pedirQualidades();
+  render();
+});
+
 $('btnShowCam').addEventListener('click', () => {
   camPref.flutuante = !camPref.flutuante;
   saveCamPref();
@@ -3481,10 +3500,16 @@ async function lerEstatisticas() {
 
   // Tela parada manda poucos quadros de proposito (e quase nenhum dado), entao
   // poucos quadros so contam como problema quando ha imagem em movimento.
-  const comMovimento = kbps !== null && kbps >= 200;
+  // Com Nitidez ligada, menos quadros e o combinado: nao conta como problema.
+  const nitida = !!nitidezMinha.get(alvo);
+  const comMovimento = !nitida && kbps !== null && kbps >= 200;
   let nivel = 'boa';
   if (perdaAgora > 1.5 || (comMovimento && fps > 0 && fps < 20) || (altura > 0 && altura < 400)) nivel = 'instavel';
   if (perdaAgora > 5 || (comMovimento && fps > 0 && fps < 12)) nivel = 'ruim';
+  // Imagem chegando pequena e Nitidez desligada: o botao se destaca.
+  const pequena = altura > 0 && altura < 400 && !(porqueSubindo(alvo));
+  $('btnNitidez').classList.toggle('sugerido', pequena && !nitida);
+  if (pequena && !nitida) partes.push('imagem borrada? ligue a Nitidez');
   let rotulo = { boa: 'Boa', instavel: 'Instável', ruim: 'Ruim' }[nivel];
   // Imagem borrada porque quem transmite teve que baixar a resolucao: diz o porque.
   const porque = motivoDoBorrado(alvo, altura);
@@ -3605,6 +3630,12 @@ function contarComoSai(peerId, call, saida, par) {
 
 // O outro lado: o que quem transmite contou sobre a copia que vem para mim.
 const envioDe = new Map(); // quem transmite -> { motivo, altura, cheia, ..., quando }
+
+// A copia que vem para mim acabou de (re)comecar e ainda esta subindo.
+function porqueSubindo(alvo) {
+  const e = envioDe.get(alvo);
+  return !!(e && Date.now() - e.quando < 7000 && e.idade < SUBINDO_S);
+}
 
 function motivoDoBorrado(alvo, alturaRecebida) {
   const e = envioDe.get(alvo);
@@ -4034,6 +4065,15 @@ function renderFocoBar(tf, camPorCima) {
   const ouvindoAlguem = tf ? !souEu : [...assistindo].some(a => a !== myPeerId && quadroExiste('t:' + a));
   $('volCtl').style.display = ouvindoAlguem ? '' : 'none';
 
+  // Nitidez: so na transmissao de outra pessoa (vale para a copia que vem para mim).
+  const bn = $('btnNitidez');
+  const nitida = !!(tf && nitidezMinha.get(tf));
+  bn.style.display = tf && !souEu ? '' : 'none';
+  bn.classList.toggle('on', nitida);
+  bn.title = nitida
+    ? 'Nitidez ligada: a imagem fica nítida, mas pode ter menos quadros por segundo. Clique para voltar a priorizar a fluidez (melhor para jogos).'
+    : 'Imagem borrada? Ligue a Nitidez: fica nítida, com menos quadros por segundo (melhor para sites, textos e telas paradas).';
+
   const outros = [...$('mosaico').children].some(q => !q.classList.contains('escondido'));
   const bf = $('btnFileira');
   bf.style.display = outros ? '' : 'none';
@@ -4100,9 +4140,11 @@ function pedirQualidades() {
     const visivel = !q.classList.contains('escondido') && !(semFileira && !q.classList.contains('focado'));
     const largura = visivel ? q.getBoundingClientRect().width : 0;
     const nivel = largura >= LARGURA_CHEIA ? 'cheia' : 'mini';
-    if (qualidadeEnviada.get(id) === nivel) return;
-    qualidadeEnviada.set(id, nivel);
-    ws.send(JSON.stringify({ type: 'watch-quality', target: id, nivel }));
+    const nitidez = !!nitidezMinha.get(id);
+    const chave = nivel + (nitidez ? '+nitidez' : '');
+    if (qualidadeEnviada.get(id) === chave) return;
+    qualidadeEnviada.set(id, chave);
+    ws.send(JSON.stringify({ type: 'watch-quality', target: id, nivel, nitidez }));
   });
 }
 

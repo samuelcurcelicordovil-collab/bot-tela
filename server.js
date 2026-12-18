@@ -812,7 +812,7 @@ roomWss.on('connection', (ws) => {
       const room = rooms.get(myRoom);
       const target = room && room.get(msg.target);
       if (target && room.get(myId)) {
-        sendTo(target.ws, { type: 'quality-request', from: myId, nivel: msg.nivel === 'mini' ? 'mini' : 'cheia' });
+        sendTo(target.ws, { type: 'quality-request', from: myId, nivel: msg.nivel === 'mini' ? 'mini' : 'cheia', nitidez: msg.nitidez === true });
       }
       return;
     }
