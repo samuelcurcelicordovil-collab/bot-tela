@@ -155,6 +155,23 @@ app.get('/api/diagnostico', (req, res) => {
   });
 });
 
+// Versao que aparece no canto da tela: o numero vem do package.json e o codigo
+// e o do commit que esta rodando. O Render informa o commit sozinho
+// (RENDER_GIT_COMMIT); no PC ele vem do git. Serve para conferir se um deploy
+// ja entrou no ar.
+const VERSAO = (() => {
+  let commit = process.env.RENDER_GIT_COMMIT || '';
+  if (!commit) {
+    try {
+      commit = require('child_process')
+        .execFileSync('git', ['rev-parse', 'HEAD'], { cwd: __dirname, stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 })
+        .toString().trim();
+    } catch { /* sem git: mostra so o numero */ }
+  }
+  return { versao: require('./package.json').version, commit: commit.slice(0, 7) };
+})();
+app.get('/api/versao', (req, res) => res.json(VERSAO));
+
 // Contagem publica de "quanta gente esta online agora" (todas as salas
 // somadas) — so o numero, sem nome de sala nem quem esta nela. Usado na
 // tela de entrada, antes de logar.

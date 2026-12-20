@@ -671,6 +671,17 @@
     margin-top: 14px; font-size: .84rem; color: #9aa0a6; letter-spacing: .5px;
     min-height: 1.2em;
   }
+  /* Versao no canto: por cima de tudo, inclusive da tela de entrada, mas sem
+     receber clique (na entrada, clicar em qualquer lugar entra). */
+  #versao {
+    position: fixed; right: 12px; bottom: 8px; z-index: 60; pointer-events: none;
+    font-size: .7rem; color: #7d838b; font-variant-numeric: tabular-nums;
+  }
+  @media (max-width: 760px) {
+    /* So o numero: com o codigo, encostaria nos botoes da barra de baixo. */
+    #versao { right: 8px; bottom: 4px; font-size: .62rem; }
+    #versao .commit { display: none; }
+  }
   .entrar-credito {
     position: absolute; left: 0; right: 0; bottom: 26px; text-align: center;
     font-size: .78rem; letter-spacing: .5px; color: #6a6f76;
@@ -874,6 +885,8 @@
     </div>
   </div>
 </div>
+
+<div id="versao" aria-label="Versão do Bot Tela"></div>
 
 <!-- ================= PORTAL DE ENTRADA (clique pra comecar) ================= -->
 <div class="backdrop open" id="entrarBackdrop">
@@ -4631,6 +4644,22 @@ function pedirQualidades() {
   // Quando a tela de entrada fecha, para de agendar; se abrir de novo, volta.
   new MutationObserver(agendar).observe(portal, { attributes: true, attributeFilter: ['class'] });
   setTimeout(() => { descarga(); agendar(); }, 600);
+})();
+
+// Versao no canto inferior direito. Buscada uma vez, ao abrir: mostra a versao
+// DESTA pagina, entao quem ainda nao recarregou depois de um deploy ve a antiga.
+(async function mostrarVersao() {
+  try {
+    const { versao, commit } = await (await fetch('/api/versao')).json();
+    const el = $('versao');
+    el.textContent = 'v' + versao;
+    if (commit) {
+      const c = document.createElement('span');
+      c.className = 'commit';
+      c.textContent = ' · ' + commit;
+      el.appendChild(c);
+    }
+  } catch { /* sem servidor: fica sem a versao */ }
 })();
 
 // Portal de entrada: so comeca a checar senha/nome/sala depois do clique.
