@@ -2216,7 +2216,7 @@ function connectWS() {
     setDot('ok');
     // Informa o estado ATUAL: numa reconexao, posso ja estar transmitindo.
     ws.send(JSON.stringify({
-      type: 'join', room: ROOM, name: myName, peerId: myPeerId, token,
+      type: 'join', room: ROOM, name: myName, peerId: myPeerId, token, pagina: 1,
       broadcasting: !!myStream, camOn: !!myCam, loc: minhaLoc,
       // Levo junto a faixa que estou tocando: se o WebSocket caiu no momento
       // em que eu escolhi a musica, e aqui que a sala fica sabendo dela.
@@ -2315,6 +2315,7 @@ function handleMsg(msg) {
   }
 
   if (msg.type === 'join-ok') {
+    commitDoServidor = msg.commit || '';
     desligarFujao();
     const antes = new Map(members);
     members.clear();
@@ -4646,11 +4647,48 @@ function pedirQualidades() {
   setTimeout(() => { descarga(); agendar(); }, 600);
 })();
 
+// ============================================================
+// Atualizacao sozinha
+// Publicar uma versao nova reinicia o servidor e todo mundo reconecta. Se a
+// versao dele ja nao e a desta pagina, ela recarrega e volta para a sala sem
+// a pessoa fazer nada. Quem esta transmitindo, assistindo, com a camera ligada
+// ou escrevendo nao e interrompido: ve um aviso e atualiza quando terminar.
+// ============================================================
+let commitDaPagina = '', commitDoServidor = '';
+let livreDesde = 0, avisouVersao = false;
+
+function vigiarVersao() {
+  if (!commitDaPagina || !commitDoServidor || commitDaPagina === commitDoServidor) return;
+  if (myStream || myCam || assistindo.size || $('chatInput').value.trim()) {
+    livreDesde = 0;
+    if (!avisouVersao) {
+      avisouVersao = true;
+      mostrarAviso('Saiu uma versão nova do Bot Tela. Ela entra sozinha quando você terminar, ou agora, se quiser.',
+        { rotulo: 'Atualizar agora', fn: atualizarPagina });
+    }
+    return;
+  }
+  if (!livreDesde) livreDesde = Date.now();
+  // Quem acabou de fechar uma live pode estar so trocando para outra.
+  if (Date.now() - livreDesde < (avisouVersao ? 15000 : 1000)) return;
+  // Trava: durante a troca, o servidor velho e o novo podem responder juntos.
+  if (Date.now() - Number(sessionStorage.getItem('botTelaRecarga') || 0) < 60000) return;
+  atualizarPagina();
+}
+setInterval(vigiarVersao, 1000);
+
+function atualizarPagina() {
+  sessionStorage.setItem('botTelaRecarga', String(Date.now()));
+  sessionStorage.setItem('botTelaVoltar', '1');
+  location.reload();
+}
+
 // Versao no canto inferior direito. Buscada uma vez, ao abrir: mostra a versao
 // DESTA pagina, entao quem ainda nao recarregou depois de um deploy ve a antiga.
 (async function mostrarVersao() {
   try {
     const { versao, commit } = await (await fetch('/api/versao')).json();
+    commitDaPagina = commit || '';
     const el = $('versao');
     el.textContent = 'v' + versao;
     if (commit) {
@@ -4668,6 +4706,11 @@ $('entrarBackdrop').addEventListener('click', () => {
   $('entrarBackdrop').classList.remove('open');
   start();
 });
+// Recarregou por causa de versao nova: volta direto para a sala.
+if (sessionStorage.getItem('botTelaVoltar')) {
+  sessionStorage.removeItem('botTelaVoltar');
+  $('entrarBackdrop').click();
+}
 </script>
 
 </body>

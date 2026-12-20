@@ -710,6 +710,14 @@ roomWss.on('connection', (ws) => {
         sendTo(ws, { type: 'auth-fail' });
         return ws.close();
       }
+      // Pagina aberta desde antes de o site saber se atualizar sozinho: ela nao
+      // manda o campo 'pagina' e nao entende aviso de versao nova. O 'auth-fail'
+      // e a unica mensagem que a faz recarregar. Custo: pede a senha de novo,
+      // uma unica vez. Das proximas, a propria pagina se atualiza.
+      if (!msg.pagina) {
+        sendTo(ws, { type: 'auth-fail' });
+        return ws.close();
+      }
       const code = String(msg.room || '').toUpperCase().trim();
       if (!code || !msg.peerId) return;
 
@@ -761,7 +769,7 @@ roomWss.on('connection', (ws) => {
         mandarFila(room, code);
       }
 
-      sendTo(ws, { type: 'join-ok', you: myId, room: code, members: listMembers(room) });
+      sendTo(ws, { type: 'join-ok', you: myId, room: code, members: listMembers(room), commit: VERSAO.commit });
 
       // Cai direto no ponto certo da musica que a sala ja estava ouvindo.
       const musica = musicas.get(code);
