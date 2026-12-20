@@ -844,7 +844,9 @@ roomWss.on('connection', (ws) => {
       if (target) {
         sendTo(target.ws, {
           type: msg.type === 'watch' ? 'watch-request' : 'unwatch-request',
-          from: myId
+          from: myId,
+          // Quem so reconectou avisa que o video ainda esta chegando.
+          tenho: msg.tenho === true
         });
       }
     }

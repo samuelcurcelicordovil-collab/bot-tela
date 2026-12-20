@@ -1145,6 +1145,7 @@ const outgoingCam = new Map();  // peerId -> chamada da minha camera
 const streams = new Map();      // telas recebidas
 const camStreams = new Map();   // cameras recebidas
 const incomingCalls = new Map();// peerId -> chamada recebida (para ler estatisticas)
+const incomingCams = new Map(); // peerId -> chamada da camera recebida
 let subscribed = new Set();
 const connState = new Map();
 
@@ -2119,14 +2120,29 @@ function initPeer() {
   peer.on('call', call => {
     const isCam = call.metadata && call.metadata.kind === 'cam';
     const bucket = isCam ? camStreams : streams;
+    const chamadas = isCam ? incomingCams : incomingCalls;
+    // Chegou uma chamada nova da mesma pessoa: ela assume o lugar da antiga, e
+    // so a que esta valendo pode mexer na imagem. Sem isto, a antiga terminando
+    // de fechar (as vezes segundos depois) apagava a imagem da nova.
+    const antiga = chamadas.get(call.peer);
+    chamadas.set(call.peer, call);
+    const valendo = () => chamadas.get(call.peer) === call;
     call.answer(undefined, somEstereo ? { sdpTransform: sdpComSomEstereo } : {});
     call.on('stream', remote => {
+      if (!valendo()) return;
       bucket.set(call.peer, remote);
       if (!isCam) connState.delete(call.peer);
       render();
     });
-    if (!isCam) { incomingCalls.set(call.peer, call); watchConnection(call); }
-    const drop = () => { bucket.delete(call.peer); render(); };
+    if (antiga) { try { antiga.close(); } catch {} }
+    if (!isCam) { tentativaChegou(call.peer); watchConnection(call); }
+    const drop = () => {
+      if (!valendo()) return;
+      chamadas.delete(call.peer);
+      bucket.delete(call.peer);
+      conferirSaida(call.peer);
+      render();
+    };
     call.on('close', drop);
     call.on('error', drop);
   });
@@ -2287,10 +2303,21 @@ function handleMsg(msg) {
 
   if (msg.type === 'join-ok') {
     desligarFujao();
+    const antes = new Map(members);
     members.clear();
-    msg.members.forEach(m => members.set(m.peerId, {
-      name: m.name, broadcasting: m.broadcasting, camOn: m.camOn, loc: m.loc || null
-    }));
+    msg.members.forEach(m => {
+      cancelarSaida(m.peerId);
+      members.set(m.peerId, {
+        name: m.name, broadcasting: m.broadcasting, camOn: m.camOn, loc: m.loc || null
+      });
+    });
+    // O servidor reiniciou e eu voltei antes dos outros: a lista vem incompleta.
+    // Quem ainda tem video direto comigo fica, a espera de voltar tambem.
+    antes.forEach((m, id) => {
+      if (id === myPeerId || members.has(id) || !temVideoDireto(id)) return;
+      members.set(id, m);
+      marcarSaida(id);
+    });
     members.set(myPeerId, {
       name: myName, broadcasting: !!myStream, camOn: !!myCam, loc: minhaLoc, isMe: true
     });
@@ -2302,39 +2329,28 @@ function handleMsg(msg) {
     subscribed = new Set();
     syncSubs(desiredSubs());
     // Minha camera vai pra todo mundo que esta na sala.
-    if (myCam) members.forEach((_, id) => callPeerCam(id));
+    mandarMinhaCam();
     atualizarMapa();
     render();
   }
 
   if (msg.type === 'member-joined' || msg.type === 'member-updated') {
+    cancelarSaida(msg.member.peerId);
     members.set(msg.member.peerId, {
       name: msg.member.name, broadcasting: msg.member.broadcasting, camOn: msg.member.camOn,
       loc: msg.member.loc || null
     });
-    if (myCam) callPeerCam(msg.member.peerId);
+    // So liga a camera para quem ainda nao a recebe. Esta mensagem tambem vem
+    // quando a pessoa so mandou a localizacao, e refazer a chamada ali fazia a
+    // camera piscar a cada entrada na sala.
+    mandarMinhaCam();
     // Quem me assistia e reconectou continua na minha lista de watchers;
     // a chamada de tela dele sera refeita quando ele reassinar (watch-request).
     atualizarMapa();
     render();
   }
 
-  if (msg.type === 'member-left') {
-    closeOutgoing(msg.peerId);
-    watchers.delete(msg.peerId);
-    atualizarMapa();
-    members.delete(msg.peerId);
-    streams.delete(msg.peerId);
-    camStreams.delete(msg.peerId);
-    subscribed.delete(msg.peerId);
-    assistindo.delete(msg.peerId);
-    qualidadeEnviada.delete(msg.peerId);
-    qualidadePedida.delete(msg.peerId);
-    nitidezPedida.delete(msg.peerId);
-    nitidezMinha.delete(msg.peerId);
-    envioDe.delete(msg.peerId);
-    render();
-  }
+  if (msg.type === 'member-left') marcarSaida(msg.peerId);
 
   if (msg.type === 'broadcast-state') {
     const m = members.get(msg.peerId);
@@ -2364,16 +2380,21 @@ function handleMsg(msg) {
 
   // Quem me assiste pediu outra qualidade da minha transmissao (miniatura ou cheia).
   if (msg.type === 'quality-request') {
-    qualidadePedida.set(msg.from, msg.nivel === 'mini' ? 'mini' : 'cheia');
+    const nivel = msg.nivel === 'mini' ? 'mini' : 'cheia';
+    const mudou = qualidadePedida.get(msg.from) !== nivel || !!nitidezPedida.get(msg.from) !== !!msg.nitidez;
+    qualidadePedida.set(msg.from, nivel);
     nitidezPedida.set(msg.from, !!msg.nitidez);
     const c = outgoing.get(msg.from);
-    if (c) priorizarFluidez(c);
+    if (c && mudou) priorizarFluidez(c);
     return;
   }
 
   if (msg.type === 'watch-request') {
     watchers.add(msg.from);
-    if (myStream) callPeer(msg.from);
+    // A pessoa so reconectou ao servidor e o video continua chegando para ela:
+    // refazer a chamada daria tela preta e uns 17 s de imagem borrada a toa.
+    const jaVai = msg.tenho && conexaoViva(outgoing.get(msg.from));
+    if (myStream && !jaVai) callPeer(msg.from);
     render();
   }
   if (msg.type === 'unwatch-request') {
@@ -2404,18 +2425,96 @@ function syncSubs(desired) {
   });
   desired.forEach(id => {
     if (!subscribed.has(id)) {
-      ws.send(JSON.stringify({ type: 'watch', target: id }));
+      ws.send(JSON.stringify({ type: 'watch', target: id, tenho: recebendo(id) }));
       qualidadeEnviada.delete(id);   // a qualidade vai de novo junto com a nova assinatura
     }
   });
   subscribed = desired;
 }
 
+// ============================================================
+// O video vai DIRETO de uma pessoa para a outra; o servidor so apresenta as
+// duas. Entao uma piscada na conexao com o servidor (ou ele reiniciando) nao
+// e motivo para derrubar um video que continua chegando bem. Quem decide se
+// alguem saiu mesmo e a conexao direta: quem fecha a aba fecha ela junto.
+// ============================================================
+const ESPERA_SAIDA = 20000;   // ms esperando a pessoa voltar ao servidor
+const saindo = new Map();     // peerId -> timer
+
+const estadoDe = call => (call && call.peerConnection ? call.peerConnection.iceConnectionState : '');
+// Passando dados agora mesmo.
+function conexaoFirme(call) { return ['connected', 'completed'].includes(estadoDe(call)); }
+// 'disconnected' ainda conta como viva: numa queda curta de internet ela volta
+// sozinha. Se nao voltar vira 'failed', e ai o PeerJS fecha a chamada.
+function conexaoViva(call) { return conexaoFirme(call) || estadoDe(call) === 'disconnected'; }
+function recebendo(id) { return streams.has(id) && conexaoViva(incomingCalls.get(id)); }
+function temVideoDireto(id) {
+  return [incomingCalls, incomingCams, outgoing, outgoingCam].some(m => conexaoViva(m.get(id)));
+}
+
+function marcarSaida(id) {
+  if (!temVideoDireto(id)) return removerMembro(id);
+  if (!saindo.has(id)) saindo.set(id, setTimeout(() => removerMembro(id), ESPERA_SAIDA));
+}
+function cancelarSaida(id) {
+  clearTimeout(saindo.get(id));
+  saindo.delete(id);
+}
+// A conexao direta tambem fechou: a pessoa saiu de verdade, nao espera mais.
+function conferirSaida(id) {
+  if (saindo.has(id) && !temVideoDireto(id)) removerMembro(id);
+}
+
+function removerMembro(id) {
+  cancelarSaida(id);
+  members.delete(id);   // antes de fechar as chamadas: ninguem tenta religar para ele
+  closeOutgoing(id);
+  [incomingCalls, incomingCams].forEach(m => {
+    const c = m.get(id);
+    m.delete(id);
+    if (c) { try { c.close(); } catch {} }
+  });
+  [watchers, streams, camStreams, subscribed, assistindo, qualidadeEnviada, qualidadePedida,
+    nitidezPedida, nitidezMinha, envioDe, connState, tentativas, ultimaCam].forEach(c => c.delete(id));
+  atualizarMapa();
+  render();
+}
+
+// Se a transmissao que eu abri nao esta chegando, pede de novo sozinho. Antes
+// ficava em "Conectando..." para sempre, ate a pessoa recarregar a pagina.
+const tentativas = new Map();   // quem transmite -> { n, desde }
+const ESPERAS = [8000, 12000, 20000, 30000];   // ms antes de cada novo pedido
+
+// Uma chamada nova chegou: da a ela o tempo de conectar antes de pedir outra.
+function tentativaChegou(id) {
+  const t = tentativas.get(id);
+  if (t) t.desde = Date.now();
+}
+
+function vigiarTransmissoes() {
+  const quero = salaOnline() ? desiredSubs() : new Set();
+  tentativas.forEach((_, id) => { if (!quero.has(id)) tentativas.delete(id); });
+  quero.forEach(id => {
+    if (streams.has(id) && conexaoFirme(incomingCalls.get(id))) { tentativas.delete(id); return; }
+    const t = tentativas.get(id) || { n: 0, desde: Date.now() };
+    tentativas.set(id, t);
+    // Sem nenhuma chamada em andamento (a conexao fechou), nao ha o que esperar.
+    const espera = t.n === 0 && !incomingCalls.has(id) ? 1500 : ESPERAS[Math.min(t.n, ESPERAS.length - 1)];
+    if (Date.now() - t.desde < espera) return;
+    t.n++;
+    t.desde = Date.now();
+    ws.send(JSON.stringify({ type: 'watch', target: id }));
+  });
+  mandarMinhaCam();
+}
+setInterval(vigiarTransmissoes, 1000);
+
 function watchConnection(call) {
   const pc = call.peerConnection;
   if (!pc) return;
   connState.set(call.peer, 'conectando');
   pc.addEventListener('iceconnectionstatechange', () => {
+    if (incomingCalls.get(call.peer) !== call) return;   // chamada antiga
     const s = pc.iceConnectionState;
     if (s === 'connected' || s === 'completed') connState.delete(call.peer);
     else if (s === 'failed') connState.set(call.peer, 'falhou');
@@ -2423,7 +2522,7 @@ function watchConnection(call) {
     render();
   });
   setTimeout(() => {
-    if (!streams.has(call.peer) && connState.get(call.peer) === 'conectando') {
+    if (incomingCalls.get(call.peer) === call && !recebendo(call.peer) && connState.get(call.peer) === 'conectando') {
       connState.set(call.peer, 'falhou');
       render();
     }
@@ -2787,7 +2886,17 @@ function callPeer(peerId) {
   const old = outgoing.get(peerId);
   if (old) old.close();
   const call = peer.call(peerId, myStream);
+  // Sem sinalizacao no momento (o servidor acabou de piscar) o PeerJS nao
+  // devolve chamada nenhuma. Quem assiste pede de novo em alguns segundos.
+  if (!call) { outgoing.delete(peerId); return; }
   outgoing.set(peerId, call);
+  const fechou = () => {
+    if (outgoing.get(peerId) !== call) return;
+    outgoing.delete(peerId);
+    conferirSaida(peerId);
+  };
+  call.on('close', fechou);
+  call.on('error', fechou);
   call.ajustadoEm = Date.now();
   priorizarFluidez(call);
   ajustarSom(call);
@@ -2913,11 +3022,58 @@ async function ajustarSom(call, tentativa = 0) {
   }
 }
 
+// A camera vai para TODO MUNDO da sala, nao so para quem esta olhando. Sem
+// teto, cada copia chegava a 1,7 Mbps: com 5 pessoas eram uns 8 Mbps so de
+// camera, disputando o envio com a transmissao da tela.
+const BITRATE_CAM = 500_000;
+const ultimaCam = new Map();   // peerId -> quando mandei a camera pela ultima vez
+
 function callPeerCam(peerId) {
   if (peerId === myPeerId || !myCam) return;
   const old = outgoingCam.get(peerId);
   if (old) old.close();
-  outgoingCam.set(peerId, peer.call(peerId, myCam, { metadata: { kind: 'cam' } }));
+  ultimaCam.set(peerId, Date.now());
+  const call = peer.call(peerId, myCam, { metadata: { kind: 'cam' } });
+  if (!call) { outgoingCam.delete(peerId); return; }
+  outgoingCam.set(peerId, call);
+  const fechou = () => {
+    if (outgoingCam.get(peerId) !== call) return;
+    outgoingCam.delete(peerId);
+    conferirSaida(peerId);
+  };
+  call.on('close', fechou);
+  call.on('error', fechou);
+  limitarCam(call);
+}
+
+async function limitarCam(call) {
+  const pc = call.peerConnection;
+  if (!pc) return;
+  let sender = null;
+  for (let i = 0; i < 10 && !sender; i++) {
+    sender = pc.getSenders().find(s => s.track && s.track.kind === 'video');
+    if (!sender) await new Promise(r => setTimeout(r, 300));
+  }
+  if (!sender) return;
+  try {
+    const p = sender.getParameters();
+    if (!p.encodings || !p.encodings.length) p.encodings = [{}];
+    p.encodings[0].maxBitrate = BITRATE_CAM;
+    await sender.setParameters(p);
+  } catch (e) {
+    console.warn('nao consegui limitar a camera:', e.message);
+  }
+}
+
+// Garante que todos da sala recebem minha camera, sem mexer em quem ja recebe.
+// Se uma chamada nao conecta, ou cai, tenta de novo com 15 s de intervalo.
+function mandarMinhaCam() {
+  if (!myCam || !peer || peer.disconnected || peer.destroyed) return;
+  members.forEach((_, id) => {
+    if (id === myPeerId || saindo.has(id)) return;
+    if (conexaoViva(outgoingCam.get(id)) || Date.now() - (ultimaCam.get(id) || 0) < 15000) return;
+    callPeerCam(id);
+  });
 }
 
 function closeOutgoing(peerId) {
@@ -4005,7 +4161,7 @@ function atualizarQuadro(chave) {
     msg.innerHTML = estado === 'falhou'
       ? `<div class="big">${ICO_BLOQ}</div>
          <div class="t">Não consegui receber esta transmissão</div>
-         <div class="d">Sua rede está bloqueando a conexão. Tente trocar de rede (Wi-Fi ↔ celular) ou ligar uma VPN, e use o botão "Testar conexão" lá em cima para testar.</div>`
+         <div class="d">Continuo tentando sozinho. Se não voltar, sua rede pode estar bloqueando a conexão: tente trocar de rede (Wi-Fi ↔ celular) ou ligar uma VPN, e use o botão "Testar conexão" lá em cima para testar.</div>`
       : estado === 'conectando'
       ? `<div class="big">${ICO_ESPERA}</div>
          <div class="t">Conectando...</div>
@@ -4139,7 +4295,10 @@ function pedirQualidades() {
     if (!q || !q.isConnected) return;
     const visivel = !q.classList.contains('escondido') && !(semFileira && !q.classList.contains('focado'));
     const largura = visivel ? q.getBoundingClientRect().width : 0;
-    const nivel = largura >= LARGURA_CHEIA ? 'cheia' : 'mini';
+    // Em destaque e sempre a copia cheia: no celular em pe o quadro tem uns
+    // 375 de largura, e a pessoa recebia a miniatura (360p, 20 quadros) mesmo
+    // com a transmissao ocupando a tela toda.
+    const nivel = largura >= LARGURA_CHEIA || (visivel && q.classList.contains('focado')) ? 'cheia' : 'mini';
     const nitidez = !!nitidezMinha.get(id);
     const chave = nivel + (nitidez ? '+nitidez' : '');
     if (qualidadeEnviada.get(id) === chave) return;
