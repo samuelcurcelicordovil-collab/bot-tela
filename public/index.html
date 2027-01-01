@@ -382,6 +382,21 @@
   .quadro .qbtn svg { width: 13px; height: 13px; }
   .quadro.comvideo .qbtn.pip { display: inline-flex; }
   .quadro.assistindo .qbtn.parar { display: inline-flex; }
+  .quadro.pode-desligar-cam .qbtn.camoff { display: inline-flex; }
+  /* Camera desligada so pra mim: fica o avatar e um botao pra religar. */
+  .quadro .camvolta {
+    position: absolute; left: 50%; bottom: 36px; transform: translateX(-50%); z-index: 4;
+    display: none; align-items: center; gap: 6px; padding: 5px 10px; white-space: nowrap;
+    font-size: .75rem; font-weight: 500; color: #e3e5e8;
+    background: rgba(0, 0, 0, .6); border: 1px solid #3f4147; border-radius: 6px;
+  }
+  .quadro .camvolta:hover { background: rgba(0, 0, 0, .85); border-color: #5865f2; }
+  .quadro .camvolta svg { width: 14px; height: 14px; }
+  .quadro.cam-desligada .camvolta { display: inline-flex; }
+  #salaView.foco #mosaico .camvolta { bottom: auto; top: 4px; left: auto; right: 4px; transform: none; padding: 4px; }
+  #salaView.foco #mosaico .camvolta span { display: none; }
+  /* Tela de toque nao tem "passar o mouse": os botoes do quadro ficam a vista. */
+  @media (hover: none) { .quadro .acoes { opacity: 1; } }
   #salaView.foco #mosaico .acoes { right: 4px; top: 4px; }
 
   /* "Trocar tela": so no quadro da MINHA transmissao, e nao nas miniaturas. */
@@ -1155,6 +1170,12 @@ const members = new Map();      // peerId -> { name, broadcasting, camOn, isMe }
 const watchers = new Set();     // quem assiste a MINHA tela
 const outgoing = new Map();     // peerId -> chamada da minha tela
 const outgoingCam = new Map();  // peerId -> chamada da minha camera
+// Cameras que EU desliguei so pra mim (PC ou internet fraca). Guardadas pelo
+// NOME, que continua o mesmo quando a pessoa recarrega a pagina.
+const camsDesligadas = new Set((() => {
+  try { return JSON.parse(localStorage.getItem('botTelaCamsDesligadas') || '[]'); } catch { return []; }
+})());
+const camRecusadaPor = new Set(); // quem desligou a MINHA camera pra si: nao mando pra essa pessoa
 const streams = new Map();      // telas recebidas
 const camStreams = new Map();   // cameras recebidas
 const incomingCalls = new Map();// peerId -> chamada recebida (para ler estatisticas)
@@ -2132,6 +2153,13 @@ function initPeer() {
 
   peer.on('call', call => {
     const isCam = call.metadata && call.metadata.kind === 'cam';
+    // Desliguei a camera dessa pessoa pra mim: nao aceito, e aviso pra ela
+    // parar de mandar (ela pode ter recarregado e esquecido).
+    if (isCam && camDesligadaPorMim(call.peer)) {
+      call.close();
+      avisarCamPraMim(call.peer, false);
+      return;
+    }
     const bucket = isCam ? camStreams : streams;
     const chamadas = isCam ? incomingCams : incomingCalls;
     // Chegou uma chamada nova da mesma pessoa: ela assume o lugar da antiga, e
@@ -2379,6 +2407,20 @@ function handleMsg(msg) {
     render();
   }
 
+  // Alguem desligou (ou religou) a MINHA camera so pra si.
+  if (msg.type === 'cam-pra-mim') {
+    if (msg.quer) {
+      camRecusadaPor.delete(msg.from);
+      if (myCam) callPeerCam(msg.from);
+    } else {
+      camRecusadaPor.add(msg.from);
+      const cc = outgoingCam.get(msg.from);
+      if (cc) { cc.close(); outgoingCam.delete(msg.from); }
+    }
+    render();
+    return;
+  }
+
   if (msg.type === 'cam-state') {
     const m = members.get(msg.peerId);
     if (m) m.camOn = msg.on;
@@ -2489,7 +2531,7 @@ function removerMembro(id) {
     if (c) { try { c.close(); } catch {} }
   });
   [watchers, streams, camStreams, subscribed, assistindo, qualidadeEnviada, qualidadePedida,
-    nitidezPedida, nitidezMinha, envioDe, connState, tentativas, ultimaCam].forEach(c => c.delete(id));
+    nitidezPedida, nitidezMinha, envioDe, connState, tentativas, ultimaCam, camRecusadaPor].forEach(c => c.delete(id));
   atualizarMapa();
   render();
 }
@@ -3042,8 +3084,41 @@ async function ajustarSom(call, tentativa = 0) {
 const BITRATE_CAM = 500_000;
 const ultimaCam = new Map();   // peerId -> quando mandei a camera pela ultima vez
 
+// ============================================================
+// Desligar a camera de alguem SO PRA MIM
+// Cada camera e uma conexao de video a mais chegando. Quem tem PC ou internet
+// fraca pode recusar a de alguem: a pessoa para de mandar pra voce (e alivia
+// de verdade), e pra todo o resto continua igual.
+// ============================================================
+function camDesligadaPorMim(id) {
+  const m = members.get(id);
+  return !!(m && id !== myPeerId && camsDesligadas.has(m.name));
+}
+
+function avisarCamPraMim(id, quer) {
+  if (ws && ws.readyState === ws.OPEN) ws.send(JSON.stringify({ type: 'cam-pra-mim', target: id, quer }));
+}
+
+function alternarCamPraMim(id) {
+  const m = members.get(id);
+  if (!m || id === myPeerId) return;
+  if (camsDesligadas.has(m.name)) {
+    camsDesligadas.delete(m.name);
+    avisarCamPraMim(id, true);   // manda de novo
+  } else {
+    camsDesligadas.add(m.name);
+    const c = incomingCams.get(id);
+    incomingCams.delete(id);
+    camStreams.delete(id);
+    if (c) c.close();
+    avisarCamPraMim(id, false);
+  }
+  localStorage.setItem('botTelaCamsDesligadas', JSON.stringify([...camsDesligadas]));
+  render();
+}
+
 function callPeerCam(peerId) {
-  if (peerId === myPeerId || !myCam) return;
+  if (peerId === myPeerId || !myCam || camRecusadaPor.has(peerId)) return;
   const old = outgoingCam.get(peerId);
   if (old) old.close();
   ultimaCam.set(peerId, Date.now());
@@ -4070,7 +4145,7 @@ function cameraDe(id) {
   const m = members.get(id);
   if (!m) return null;
   if (id === myPeerId) return myCam || null;
-  return m.camOn ? camStreams.get(id) || null : null;
+  return m.camOn && !camDesligadaPorMim(id) ? camStreams.get(id) || null : null;
 }
 
 // Som: com uma transmissao em destaque, so ela toca. Olhando uma camera ou a
@@ -4098,6 +4173,8 @@ function tocarVideo(v) {
 const ICO_PIP = ICO('<path d="M21 9V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10c0 1.1.9 2 2 2h4"/><rect width="10" height="7" x="12" y="13" rx="2"/>');
 const ICO_TROCAR = ICO('<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M3 21v-5h5"/>');
 const ICO_TELA = ICO('<rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/>');
+const ICO_CAM_OFF = ICO('<path d="M10.66 6H14a2 2 0 0 1 2 2v2.5l5.248-3.062A.5.5 0 0 1 22 7.87v8.196"/><path d="M16 16a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h2"/><path d="m2 2 20 20"/>');
+const ICO_CAM = ICO('<path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5"/><rect x="2" y="6" width="14" height="12" rx="2"/>');
 
 function criarQuadro(chave) {
   const id = chave.slice(2);
@@ -4109,7 +4186,9 @@ function criarQuadro(chave) {
     <div class="capa">${ICO_TELA}<button class="assistir">Assistir</button></div>
     <div class="framemsg"></div>
     <div class="selos"><span class="livechip">AO VIVO</span><span class="viewchip"></span></div>
+    <button class="camvolta">${ICO_CAM}<span>Ligar câmera</span></button>
     <div class="acoes">
+      <button class="qbtn camoff">${ICO_CAM_OFF}</button>
       <button class="qbtn pip" title="Pop-up (fica por cima de outras janelas)">${ICO_PIP}</button>
       <button class="qbtn parar" title="Parar de assistir">${ICO_X}</button>
     </div>
@@ -4125,6 +4204,8 @@ function criarQuadro(chave) {
   q.querySelector('.pip').addEventListener('click', e => { e.stopPropagation(); abrirCameraPip(q.querySelector('video')); });
   q.querySelector('.parar').addEventListener('click', e => { e.stopPropagation(); pararDeAssistir(id); });
   q.querySelector('.switchbtn').addEventListener('click', e => { e.stopPropagation(); trocarTela(); });
+  q.querySelector('.camoff').addEventListener('click', e => { e.stopPropagation(); alternarCamPraMim(id); });
+  q.querySelector('.camvolta').addEventListener('click', e => { e.stopPropagation(); alternarCamPraMim(id); });
   return q;
 }
 
@@ -4157,6 +4238,21 @@ function atualizarQuadro(chave) {
   q.querySelector('.nome').textContent = m.name + (souEu ? ' (você)' : '');
   const noDestaque = mode === 'foco' && focoKey === chave;
   q.title = noDestaque ? '' : (eTela && !vendo ? 'Clique para assistir' : 'Clique para ver em destaque');
+
+  // Camera de outra pessoa: da pra desligar so pra mim (e religar).
+  const camDeOutro = !eTela && !souEu && m.camOn;
+  const desliguei = camDeOutro && camDesligadaPorMim(id);
+  q.classList.toggle('pode-desligar-cam', camDeOutro && !desliguei);
+  q.classList.toggle('cam-desligada', desliguei);
+  if (camDeOutro) {
+    q.querySelector('.camoff').title = `Desligar a câmera de ${m.name} só pra você (alivia seu PC e sua internet; pros outros continua ligada)`;
+    q.querySelector('.camvolta').title = `Você desligou a câmera de ${m.name} só pra você. Clique para ver de novo.`;
+  }
+  // Na MINHA camera: conta quem a desligou pra si, pra eu nao achar que travou.
+  if (!eTela && souEu && myCam && camRecusadaPor.size) {
+    const quem = [...camRecusadaPor].map(w => (members.get(w) || {}).name).filter(Boolean);
+    if (quem.length) q.title = (q.title ? q.title + '. ' : '') + 'Sua câmera está desligada só para: ' + quem.join(', ') + ' (escolha de quem assiste, pra aliviar o PC ou a internet)';
+  }
 
   if (eTela && souEu) {
     const vc = q.querySelector('.viewchip');

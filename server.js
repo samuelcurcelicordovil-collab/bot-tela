@@ -859,6 +859,17 @@ roomWss.on('connection', (ws) => {
       return;
     }
 
+    // Alguem desligou (quer=false) ou religou (quer=true) a camera de outra
+    // pessoa so pra si: repassa pro dono da camera parar/voltar a mandar.
+    if (msg.type === 'cam-pra-mim' && myRoom) {
+      const room = rooms.get(myRoom);
+      const target = room && room.get(msg.target);
+      if (target && room.get(myId)) {
+        sendTo(target.ws, { type: 'cam-pra-mim', from: myId, quer: msg.quer === true });
+      }
+      return;
+    }
+
     // Assinatura sob demanda: ninguem recebe video sem pedir.
     // O espectador avisa "quero ver o fulano" e o servidor repassa pro fulano,
     // que so entao inicia a chamada. E assim que o Discord funciona — voce nao
