@@ -18,7 +18,7 @@ O vídeo vai **direto de um usuário para o outro (P2P, via WebRTC)**. O servido
 - 📹 **Câmera** opcional, em uma faixa de vídeo separada da tela
 - 🎨 **Filtros de câmera**: 12 visuais (Vintage 70, Polaroid, VHS, Noir, Game Boy, Cinema mudo e outros) num único shader WebGL
 - ✋ **Efeitos de mão**: gestos reconhecidos pela câmera disparam efeitos (aurora, mosaico, contorno, linhas, triângulos), com rastro dos dedos e estilingue
-- 🎵 **Música sincronizada**: pesquise uma faixa e toda a sala ouve junto, no mesmo segundo. Quem entra no meio cai no ponto certo da música
+- 🎵 **Música sincronizada**: pesquise uma faixa ou cole um link (YouTube, Spotify, Deezer, Apple Music, SoundCloud, mp3, rádio) e toda a sala ouve junto, no mesmo segundo. Quem entra no meio cai no ponto certo da música
 - 💬 **Chat da sala**, com suporte a links de imagem e GIF
 - ⛶ **Tela cheia** e ⧉ **Picture-in-Picture** (a janela fica por cima dos outros programas)
 - 🗺️ **Mapa-mundi pontilhado** mostrando de onde cada pessoa da sala está (localização aproximada por IP)
@@ -38,7 +38,7 @@ O vídeo vai **direto de um usuário para o outro (P2P, via WebRTC)**. O servido
 - **HTML, CSS e JavaScript** puros
 - **WebRTC** (`getDisplayMedia` e `getUserMedia`) para capturar e transmitir a tela e a câmera
 - **PeerJS** para as conexões P2P
-- **YouTube IFrame Player API** para a música da sala
+- **YouTube IFrame Player API**, **SoundCloud Widget API** e `<audio>` para a música da sala
 
 **Infraestrutura**
 - **STUN/TURN** para funcionar em redes restritivas (4G, rede corporativa)
@@ -66,7 +66,7 @@ O vídeo vai **direto de um usuário para o outro (P2P, via WebRTC)**. O servido
    ```
 4. *(Opcional)* Crie um arquivo `senha.txt` com a senha de entrada. Sem ele, o site fica aberto.
 5. *(Opcional)* Copie `turn.example.json` para `turn.json` e preencha os dados do seu servidor TURN.
-6. *(Opcional)* Crie um arquivo `youtube.txt` com a chave da API do YouTube, para habilitar a busca de músicas. Veja abaixo como obtê-la. Sem ela o resto do site funciona normalmente — só a busca fica indisponível.
+6. *(Opcional)* Crie um arquivo `youtube.txt` com a chave da API do YouTube, para habilitar a busca de músicas. Veja abaixo como obtê-la. Sem ela o resto do site funciona normalmente — só a busca por nome e os links do Spotify, Deezer e Apple Music ficam indisponíveis.
 7. Inicie o servidor:
    ```bash
    npm start

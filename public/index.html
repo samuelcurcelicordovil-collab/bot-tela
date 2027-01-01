@@ -184,7 +184,8 @@
     display: flex; flex-direction: column; background: #232428;
     border: 1px solid #2f3136; border-radius: 10px; overflow: hidden;
   }
-  /* O player do YouTube continua existindo — e ele que toca — mas fica fora
+  /* Os players (YouTube e SoundCloud) continuam existindo — sao eles que
+     tocam — mas ficam fora
      da area visivel. E 'fixed' longe da tela, e nao display:none, porque um
      iframe escondido de verdade para de tocar. O painel mostra so a capa,
      o titulo e os controles. */
@@ -225,6 +226,10 @@
   }
   .musicmsg { padding: 10px 12px; font-size: .78rem; color: #9aa0a6; line-height: 1.4; }
   .musicmsg b { color: #e3e5e8; }
+  .mlista { display: flex; align-items: center; gap: 8px; padding: 8px 10px 6px 12px; }
+  .mlista .n { flex: 1; min-width: 0; font-size: .78rem; font-weight: 600; color: #e3e5e8; }
+  .mlista .n small { display: block; font-weight: 400; font-size: .69rem; color: #9aa0a6; margin-top: 1px; }
+  .mlista button { flex: none; padding: 6px 10px; font-size: .74rem; }
   #musicForm { display: flex; gap: 6px; padding: 10px; border-top: 1px solid #2f3136; }
   #musicQuery { min-width: 0; flex: 1; padding: 9px; font-size: .85rem; }
   #musicForm button { padding: 8px 12px; }
@@ -981,7 +986,7 @@
         <img id="musicArt" class="musicart" alt="" style="display:none">
         <div class="txt">
           <div class="t" id="musicTitle">Nada tocando</div>
-          <div class="c" id="musicChannel">Pesquise uma música aí embaixo</div>
+          <div class="c" id="musicChannel">Pesquise ou cole um link</div>
         </div>
       </div>
       <div class="musicbar">
@@ -1009,7 +1014,7 @@
       </div>
       <div id="musicResults"></div>
       <form id="musicForm">
-        <input type="text" id="musicQuery" placeholder="Pesquisar música..." autocomplete="off" maxlength="100">
+        <input type="text" id="musicQuery" placeholder="Música ou link..." aria-label="Nome da música ou link" autocomplete="off" maxlength="2000">
         <button type="submit">Buscar</button>
       </form>
     </aside>
@@ -1087,6 +1092,8 @@
 <!-- Fora do painel de musica: no celular o painel some ao trocar de aba, e um
      iframe escondido de verdade para de tocar. -->
 <div class="ytbox"><div id="ytFrame"></div></div>
+<div class="ytbox" id="scBox"></div>
+<div class="ytbox" id="somBox"></div>
 
 <div id="versao" aria-label="Versão do Bot Tela"></div>
 
@@ -1855,16 +1862,18 @@ function fujaoClique(e) {
 // MUSICA DA SALA (jukebox sincronizada)
 //
 // O audio NAO passa pelo WebRTC. O servidor so diz QUAL faixa e EM QUE
-// SEGUNDO ela esta; cada navegador toca a sua propria copia do YouTube.
+// SEGUNDO ela esta; cada navegador toca a sua propria copia.
 // Por isso a musica nao custa nada da banda de quem esta transmitindo.
 //
-// O quadro do YouTube fica visivel de proposito: a API deles nao permite
-// esconder o player nem extrair so o audio. A interface em volta e que faz
-// o conjunto parecer um player de musica.
+// Uma faixa pode vir de tres lugares (campo 'fonte'): YouTube, SoundCloud ou
+// um arquivo de som de qualquer site. Cada um tem o seu tocador, e todos
+// atendem pelos mesmos nomes (ver 'tocadores'). Ha ainda a fonte 'nome': musica
+// de playlist do Spotify, da qual so se sabe o titulo enquanto o servidor
+// procura o video.
 // ============================================================
 let ytPlayer = null;
 let ytPronto = false;
-let musicaAtual = null;       // { id, titulo, canal, capa }
+let musicaAtual = null;       // { id, fonte, titulo, canal, capa, url?, aoVivo? }
 let musicaTocando = false;
 let musicaAcabou = false;     // a faixa atual ja tocou ate o fim
 let fila = [];                // proximas a tocar; quem manda na ordem e o servidor
@@ -1903,7 +1912,7 @@ function criarPlayer() {
       onReady: () => {
         ytPronto = true;
         try { ytPlayer.setVolume(volumeMusica); } catch {}
-        if (musicaAtual) aplicarEstadoMusica(true);
+        if (tocadorDaFaixa() === tocadores.yt) aplicarEstadoMusica(true);
       },
       // Do player so aproveitamos o FIM da faixa. O quadro do YouTube fica
       // fora da tela e sem controles, entao pausa/play vindos dele nao sao do
@@ -1912,21 +1921,166 @@ function criarPlayer() {
       // autoplay bloqueado pausar a musica de todo mundo. Nesses casos quem
       // resolve e o botao "Toque para ouvir", so para aquela pessoa.
       onStateChange: (e) => {
-        if (aplicandoRemoto) return;
+        if (aplicandoRemoto || tocadorDaFaixa() !== tocadores.yt) return;
         if (e.data === YT.PlayerState.ENDED) avisarFimDaFaixa();
       },
       // 100 = video removido; 101 e 150 = o dono nao deixa tocar fora do
       // YouTube. Sem isto, uma faixa que nao toca travava a fila para sempre.
       onError: (e) => {
-        if ([100, 101, 150].includes(e.data)) avisarFimDaFaixa();
+        if (tocadorDaFaixa() === tocadores.yt && [100, 101, 150].includes(e.data)) avisarFimDaFaixa();
       }
     }
   });
 }
 
+// ---------- SoundCloud: o widget deles, num iframe ----------
+const sc = { w: null, nasceu: false, pronto: false, url: '', pos: 0, dur: 0, tocando: false };
+
+function carregarSC(url) {
+  Object.assign(sc, { url, pronto: false, pos: 0, dur: 0, tocando: false });
+  if (sc.w) { if (sc.nasceu) trocarFaixaSC(url); return; }   // senao o READY cuida
+  if (window.SC && SC.Widget) return criarSC();
+  if (document.getElementById('scapi')) return;   // ja esta baixando
+  const tag = document.createElement('script');
+  tag.id = 'scapi';
+  tag.src = 'https://w.soundcloud.com/player/api.js';
+  tag.onload = criarSC;
+  tag.onerror = () => { tag.remove(); if (tocadorDaFaixa() === tocadores.sc) avisarErroDaFaixa(); };
+  document.head.appendChild(tag);
+}
+
+// single_active: sem isto o widget pausa sozinho quando outro do SoundCloud
+// toca em QUALQUER aba do navegador, e a musica da sala ficava engasgando.
+function trocarFaixaSC(url) {
+  sc.w.load(url, { auto_play: false, single_active: false, callback: () => prontoSC(url) });
+}
+
+function criarSC() {
+  if (sc.w || !sc.url) return;
+  const url = sc.url;
+  const quadro = document.createElement('iframe');
+  quadro.allow = 'autoplay';
+  quadro.src = 'https://w.soundcloud.com/player/?auto_play=false&single_active=false&url=' + encodeURIComponent(url);
+  $('scBox').appendChild(quadro);
+  sc.w = SC.Widget(quadro);
+  const E = SC.Widget.Events, minha = () => sc.pronto && tocadorDaFaixa() === tocadores.sc;
+  sc.w.bind(E.READY, () => {
+    if (sc.nasceu) return;
+    sc.nasceu = true;
+    // Pediram outra faixa enquanto o quadro abria.
+    if (sc.url && sc.url !== url) trocarFaixaSC(sc.url); else prontoSC(url);
+  });
+  sc.w.bind(E.PLAY, () => { sc.tocando = true; });
+  sc.w.bind(E.PAUSE, () => { sc.tocando = false; });
+  sc.w.bind(E.PLAY_PROGRESS, e => { if (sc.pronto) sc.pos = e.currentPosition / 1000; });
+  sc.w.bind(E.FINISH, () => { sc.tocando = false; if (minha()) avisarFimDaFaixa(); });
+  sc.w.bind(E.ERROR, () => { if (tocadorDaFaixa() === tocadores.sc) avisarErroDaFaixa(); });
+}
+
+function prontoSC(url) {
+  if (sc.url !== url || sc.pronto) return;
+  sc.pronto = true;
+  sc.w.setVolume(volumeMusica);
+  sc.w.getDuration(ms => { if (sc.url === url) sc.dur = ms / 1000; });
+  if (tocadorDaFaixa() === tocadores.sc && musicaAtual.url === url) aplicarEstadoMusica(false);
+}
+
+// ---------- Arquivo de som direto (mp3, radio...) ----------
+let som = null;
+let somUrl = '';
+
+function usarSom(audio) {
+  som = audio;
+  som.preload = 'auto';
+  som.addEventListener('loadedmetadata', () => {
+    const alvo = posicaoEsperada();
+    if (somUrl && !faixaAoVivo() && alvo > 1) tocadores.arquivo.ir(alvo);
+  });
+  som.addEventListener('ended', () => { if (somUrl) avisarFimDaFaixa(); });
+  som.addEventListener('error', () => { if (somUrl) avisarErroDaFaixa(); });
+}
+usarSom(new Audio());
+
+// Muito site (radio, principalmente) recusa o som quando o navegador conta de
+// que pagina veio o pedido. Dentro deste quadro ele nao conta. Nao da para
+// fazer isso na pagina inteira: o YouTube exige essa informacao.
+{
+  const quadro = document.createElement('iframe');
+  quadro.srcdoc = '<meta name="referrer" content="no-referrer">';
+  quadro.onload = () => { if (!somUrl) usarSom(quadro.contentDocument.createElement('audio')); };
+  $('somBox').appendChild(quadro);
+}
+
+const tocadores = {
+  yt: {
+    pronto: () => ytPronto,
+    carregar(f, pos, on) {
+      if (!ytPronto) return carregarYT();   // o onReady aplica
+      const arg = f.aoVivo ? { videoId: f.id } : { videoId: f.id, startSeconds: pos };
+      if (on) ytPlayer.loadVideoById(arg); else ytPlayer.cueVideoById(arg);
+    },
+    tocar: () => ytPlayer.playVideo(),
+    pausar: () => ytPlayer.pauseVideo(),
+    ir: seg => ytPlayer.seekTo(seg, true),
+    parar: () => ytPlayer.stopVideo(),
+    volume: v => ytPlayer.setVolume(v),
+    pos: () => ytPlayer.getCurrentTime() || 0,
+    dur: () => ytPlayer.getDuration() || 0,
+    andando: () => [YT.PlayerState.PLAYING, YT.PlayerState.BUFFERING].includes(ytPlayer.getPlayerState())
+  },
+  sc: {
+    pronto: () => sc.pronto,
+    carregar: f => carregarSC(f.url),   // o prontoSC aplica
+    tocar: () => sc.w.play(),
+    pausar: () => sc.w.pause(),
+    ir: seg => { sc.pos = seg; sc.w.seekTo(seg * 1000); },
+    parar: () => { if (sc.nasceu) sc.w.pause(); Object.assign(sc, { url: '', pronto: false, tocando: false }); },
+    volume: v => sc.w.setVolume(v),
+    pos: () => sc.pos,
+    dur: () => sc.dur,
+    andando: () => sc.tocando
+  },
+  arquivo: {
+    pronto: () => !!somUrl,
+    carregar(f, pos, on) {
+      somUrl = f.url;
+      som.volume = volumeMusica / 100;
+      som.src = f.url;
+      if (on) this.tocar();
+    },
+    tocar() {
+      // Radio pausada guarda o som de quando parou: recarrega para voltar ao
+      // vivo. Depois de um erro tambem so volta recarregando.
+      if (som.error || (faixaAoVivo() && som.paused && som.currentTime > 0)) som.load();
+      som.play().catch(() => {});   // barrado pelo navegador: aparece o botao
+    },
+    pausar: () => som.pause(),
+    // Nem todo site deixa pular para o meio do arquivo; insistir so faria o
+    // som recomecar sem parar.
+    ir: seg => { const s = som.seekable; if (s.length && s.end(s.length - 1) >= seg) som.currentTime = seg; },
+    parar: () => { somUrl = ''; som.pause(); som.removeAttribute('src'); som.load(); },
+    volume: v => { som.volume = v / 100; },
+    pos: () => som.currentTime || 0,
+    dur: () => (som.readyState > 2 && !som.seeking && isFinite(som.duration)) ? som.duration : 0,
+    andando: () => !!som.error || (!som.paused && !som.ended)
+  }
+};
+
+// Nulo sem musica, ou enquanto o servidor ainda procura o video.
+function tocadorDaFaixa() {
+  return musicaAtual ? tocadores[musicaAtual.fonte || 'yt'] || null : null;
+}
+function tocadorPronto() {
+  const t = tocadorDaFaixa();
+  return t && t.pronto() ? t : null;
+}
+function faixaAoVivo() {
+  return !!musicaAtual && (!!musicaAtual.aoVivo || (musicaAtual.fonte === 'arquivo' && som.duration === Infinity));
+}
+
 function posicaoAtual() {
-  try { return (ytPronto && ytPlayer.getCurrentTime) ? ytPlayer.getCurrentTime() : 0; }
-  catch { return 0; }
+  const t = tocadorPronto();
+  try { return t ? t.pos() : posicaoEsperada(); } catch { return 0; }
 }
 
 // Onde a musica DEVERIA estar agora, contando o tempo que passou desde que
@@ -1948,25 +2102,31 @@ function enviarMusica() {
 }
 
 function aplicarEstadoMusica(mudouFaixa) {
-  if (!ytPronto || !musicaAtual) return;
+  const t = tocadorDaFaixa();
   const alvo = posicaoEsperada();
   aplicandoRemoto = true;
+  if (mudouFaixa) calarTocadores(t);
   try {
-    if (mudouFaixa) {
-      const arg = { videoId: musicaAtual.id, startSeconds: alvo };
-      if (musicaTocando) ytPlayer.loadVideoById(arg); else ytPlayer.cueVideoById(arg);
-    } else {
-      if (Math.abs(posicaoAtual() - alvo) > 1.5) ytPlayer.seekTo(alvo, true);
-      if (musicaTocando) ytPlayer.playVideo(); else ytPlayer.pauseVideo();
+    if (!t) { /* o servidor ainda esta procurando o video */ }
+    else if (mudouFaixa) t.carregar(musicaAtual, alvo, musicaTocando);
+    else if (t.pronto()) {
+      if (!faixaAoVivo() && Math.abs(t.pos() - alvo) > 1.5) t.ir(alvo);
+      if (musicaTocando) t.tocar(); else t.pausar();
     }
   } catch {}
   destravarDepois();
 }
 
+function calarTocadores(menos) {
+  Object.values(tocadores).forEach(t => {
+    if (t !== menos && t.pronto()) try { t.parar(); } catch {}
+  });
+  if (menos !== tocadores.sc) sc.url = '';   // ainda abrindo: que nao toque depois
+}
+
 function pararPlayer() {
-  if (!ytPronto) return;
   aplicandoRemoto = true;
-  try { ytPlayer.stopVideo(); } catch {}
+  calarTocadores(null);
   destravarDepois();
 }
 
@@ -1982,8 +2142,7 @@ function receberMusica(msg) {
   ultimoSync = { posicao: msg.posicao || 0, em: Date.now() };
   renderMusica();
   if (!musicaAtual) return pararPlayer();
-  carregarYT();
-  if (ytPronto) aplicarEstadoMusica(mudouFaixa);   // senao o onReady aplica
+  aplicarEstadoMusica(mudouFaixa);
 }
 
 function definirTocando(on, jaAplicado = false) {
@@ -1997,11 +2156,12 @@ function definirTocando(on, jaAplicado = false) {
   // sala inteira e a musica parava pra todo mundo menos pra quem apertou.
   // 'jaAplicado' e pra quando a ordem veio do proprio player (o usuario mexeu
   // nele direto, ou a faixa acabou): ai nao ha nada pra reaplicar.
-  if (!jaAplicado && ytPronto) {
+  const t = tocadorPronto();
+  if (!jaAplicado && t) {
     aplicandoRemoto = true;
     try {
-      if (recomecar) ytPlayer.seekTo(0, true);
-      if (on) ytPlayer.playVideo(); else ytPlayer.pauseVideo();
+      if (recomecar) t.ir(0);
+      if (on) t.tocar(); else t.pausar();
     } catch {}
     destravarDepois();
   }
@@ -2016,9 +2176,12 @@ function tocarFaixa(video) {
   musicaAcabou = false;
   ultimoSync = { posicao: 0, em: Date.now() };
   renderMusica();
-  carregarYT();
-  if (ytPronto) aplicarEstadoMusica(true);
+  aplicarEstadoMusica(true);
   enviarMusica();
+  limparBusca();
+}
+
+function limparBusca() {
   $('musicResults').innerHTML = '';
   $('musicQuery').value = '';
 }
@@ -2043,12 +2206,27 @@ function pedirMusica(video) {
     musicaAcabou = false;
     ultimoSync = { posicao: 0, em: Date.now() };
     renderMusica();
-    carregarYT();
-    if (ytPronto) aplicarEstadoMusica(true);
+    aplicarEstadoMusica(true);
   }
   ws.send(JSON.stringify({ type: 'queue-add', video, toquei: livre }));
-  $('musicResults').innerHTML = '';
-  $('musicQuery').value = '';
+  limparBusca();
+}
+
+// Album ou playlist inteira. Vai em pedacos porque o servidor recusa (e
+// desconecta quem manda) mensagem grande demais.
+function pedirLista(videos) {
+  if (!salaOnline()) return;
+  for (let i = 0; i < videos.length; i += 10) {
+    ws.send(JSON.stringify({ type: 'queue-add', videos: videos.slice(i, i + 10) }));
+  }
+  limparBusca();
+}
+
+// O comeco da fila que cabe numa mensagem so, com folga: ver pedirLista.
+function filaQueCabe() {
+  let total = 0;
+  const medir = new TextEncoder();
+  return fila.filter(f => (total += medir.encode(JSON.stringify(f)).length + 1) < 48000);
 }
 
 // A faixa chegou ao fim (ou nao pode ser tocada): quem decide o que vem
@@ -2061,6 +2239,21 @@ function avisarFimDaFaixa() {
     musicaAcabou = true;
     definirTocando(false, true);
   }
+}
+
+// O som nao abriu AQUI. Pode ser so neste navegador (o iPhone nao toca todo
+// formato), entao quem decide pular e o servidor, contando quantos falharam.
+function avisarErroDaFaixa() {
+  if (!musicaAtual) return;
+  recadoMusica('"' + musicaAtual.titulo + '" não abriu no seu navegador.');
+  if (salaOnline()) ws.send(JSON.stringify({ type: 'music-erro', de: musicaAtual.id }));
+}
+
+function recadoMusica(texto) {
+  const aviso = document.createElement('div');
+  aviso.className = 'musicmsg';
+  aviso.textContent = texto;
+  $('musicResults').replaceChildren(aviso);
 }
 
 function receberFila(msg) {
@@ -2082,7 +2275,7 @@ function renderFila() {
     n.className = 'n'; n.textContent = i + 1;
     const img = document.createElement('img');
     img.alt = ''; img.loading = 'lazy';
-    img.src = 'https://i.ytimg.com/vi/' + encodeURIComponent(item.id) + '/default.jpg';
+    porCapa(img, item, 'default');
     const txt = document.createElement('div');
     txt.className = 'txt';
     const titulo = document.createElement('div');
@@ -2103,7 +2296,6 @@ function renderFila() {
 
 $('btnQueueSkip').addEventListener('click', () => {
   if (!salaOnline()) return;
-  carregarYT();
   ws.send(JSON.stringify({ type: 'music-next', de: musicaAtual ? musicaAtual.id : '', fim: false }));
 });
 
@@ -2123,26 +2315,33 @@ const ICO_BLOQ = ICO('<circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.
 const ICO_ESPERA = ICO('<path d="M5 22h14"/><path d="M5 2h14"/><path d="M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22"/><path d="M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2"/>');
 const ICO_PAUSE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>';
 
+// No YouTube a capa sai do id; nos outros vem junto com a faixa, e pode nao
+// ter. Sem capa (ou com ela fora do ar) fica uma notinha musical.
+const SEM_CAPA = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="-20 -14 64 52" ' +
+  'fill="none" stroke="#6d7178" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
+  '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>');
+
+function porCapa(img, f, tamanho) {
+  const url = (f.fonte || 'yt') === 'yt'
+    ? 'https://i.ytimg.com/vi/' + encodeURIComponent(f.id) + '/' + tamanho + '.jpg' : f.capa;
+  img.onerror = () => { img.onerror = null; img.src = SEM_CAPA; };
+  img.src = url || SEM_CAPA;
+}
+
 function renderMusica() {
   const tem = !!musicaAtual;
-  // A capa vem da miniatura da faixa, montada a partir do id — assim ela
-  // aparece tambem pra quem recebeu a musica pela sala, sem ter buscado.
+  const procurando = tem && !tocadorDaFaixa();   // so o nome, por enquanto
   const capa = $('musicArt');
-  if (tem) {
-    capa.src = 'https://i.ytimg.com/vi/' + musicaAtual.id + '/mqdefault.jpg';
-    capa.style.display = '';
-  } else {
-    capa.removeAttribute('src');
-    capa.style.display = 'none';
-  }
+  capa.style.display = tem ? '' : 'none';
+  if (tem) porCapa(capa, musicaAtual, 'mqdefault'); else capa.removeAttribute('src');
   $('musicTitle').textContent = tem ? musicaAtual.titulo : 'Nada tocando';
   $('musicTitle').title = tem ? musicaAtual.titulo : '';
-  $('musicChannel').textContent = tem ? musicaAtual.canal : 'Pesquise uma música aí embaixo';
-  $('btnMusicPlay').disabled = !tem;
+  $('musicChannel').textContent = procurando ? 'Procurando no YouTube...' : tem ? musicaAtual.canal : 'Pesquise ou cole um link';
+  $('btnMusicPlay').disabled = !tem || procurando;
   $('btnMusicStop').disabled = !tem;
-  $('musicSeek').disabled = !tem;
+  $('musicSeek').disabled = !tem || procurando || faixaAoVivo();
   $('btnMusicPlay').innerHTML = musicaTocando ? ICO_PAUSE : ICO_PLAY;
-  if (!tem) { $('musicSeek').value = 0; $('musicTime').textContent = '0:00'; }
+  if (!tem || procurando) { $('musicSeek').value = 0; $('musicTime').textContent = '0:00'; }
 }
 
 // Quando o navegador recusa tocar sozinho (padrao no iPhone), a unica saida
@@ -2158,8 +2357,9 @@ function mostrarDesbloqueio(on) {
 $('btnMusicUnlock').addEventListener('click', () => {
   mostrarDesbloqueio(false);
   querendoTocarDesde = 0;
-  if (!ytPronto) return;
-  try { ytPlayer.setVolume(volumeMusica); ytPlayer.playVideo(); } catch {}
+  const t = tocadorPronto();
+  if (!t) return;
+  try { t.volume(volumeMusica); t.tocar(); } catch {}
 });
 
 $('btnMusicPlay').addEventListener('click', () => definirTocando(!musicaTocando));
@@ -2176,95 +2376,118 @@ $('musicVol').value = volumeMusica;
 $('musicVol').addEventListener('input', e => {
   volumeMusica = Number(e.target.value);
   localStorage.setItem('botTelaVolMusica', volumeMusica);
-  if (ytPronto) try { ytPlayer.setVolume(volumeMusica); } catch {}
+  const t = tocadorPronto();   // os outros pegam o volume ao carregar
+  if (t) try { t.volume(volumeMusica); } catch {}
 });
 
 $('musicSeek').addEventListener('input', () => { arrastandoSeek = true; });
 $('musicSeek').addEventListener('change', e => {
   arrastandoSeek = false;
-  if (!ytPronto || !musicaAtual) return;
+  const t = tocadorPronto();
+  if (!t) return;
   const alvo = Number(e.target.value);
   aplicandoRemoto = true;
-  try { ytPlayer.seekTo(alvo, true); } catch {}
+  try { t.ir(alvo); } catch {}
   destravarDepois();
   ultimoSync = { posicao: alvo, em: Date.now() };
   enviarMusica();
 });
+
+let buscaAtual = 0;   // so a resposta da ultima busca vale
 
 $('musicForm').addEventListener('submit', async e => {
   e.preventDefault();
   const q = $('musicQuery').value.trim();
   if (!q) return;
   if (eCelular()) $('musicQuery').blur();   // fecha o teclado para ver o resultado
-  const caixa = $('musicResults');
-  caixa.innerHTML = '<div class="musicmsg">Buscando...</div>';
+  const vez = ++buscaAtual;
+  recadoMusica(/https?:\/\//i.test(q) ? 'Abrindo o link...' : 'Buscando...');
   try {
     const r = await fetch('/api/buscar-musica?q=' + encodeURIComponent(q) + '&t=' + encodeURIComponent(token));
     const d = await r.json().catch(() => ({}));
-    if (r.status === 503) {
-      caixa.innerHTML = '<div class="musicmsg">A busca precisa de uma <b>chave da API do YouTube</b>. ' +
+    if (vez !== buscaAtual) return;
+    if (d.semChave) {
+      $('musicResults').innerHTML = '<div class="musicmsg">A busca precisa de uma <b>chave da API do YouTube</b>. ' +
         'Crie o arquivo <b>youtube.txt</b> na pasta do projeto (ou defina <b>YOUTUBE_API_KEY</b> ' +
         'no painel do servidor) e reinicie.</div>';
       return;
     }
-    if (!r.ok) throw new Error(d.erro || ('erro ' + r.status));
-    if (!d.itens || !d.itens.length) {
-      caixa.innerHTML = '<div class="musicmsg">Nada encontrado.</div>';
-      return;
-    }
-    caixa.innerHTML = '';
-    // Com musica tocando, clicar numa faixa poe ela na fila; o botao de play
-    // ao lado toca na hora, passando na frente.
-    const vaiPraFila = !!musicaAtual && !musicaAcabou;
-    if (vaiPraFila) {
-      const dica = document.createElement('div');
-      dica.className = 'musicmsg';
-      dica.textContent = 'Clique numa música para pôr na fila. O botão ao lado toca na hora.';
-      caixa.appendChild(dica);
-    }
-    d.itens.forEach(it => {
-      const linha = document.createElement('div');
-      linha.className = 'mres';
-      linha.title = vaiPraFila ? 'Pôr na fila' : 'Tocar';
-      const img = document.createElement('img');
-      img.src = it.capa; img.alt = '';
-      const txt = document.createElement('div');
-      txt.className = 'txt';
-      const t = document.createElement('div'); t.className = 't'; t.textContent = it.titulo;
-      const c = document.createElement('div'); c.className = 'c'; c.textContent = it.canal;
-      txt.append(t, c);
-      linha.append(img, txt);
-      if (vaiPraFila) {
-        const agora = document.createElement('button');
-        agora.type = 'button';
-        agora.className = 'agora';
-        agora.title = 'Tocar agora (passa na frente da fila)';
-        agora.innerHTML = ICO_PLAY;
-        agora.addEventListener('click', ev => { ev.stopPropagation(); tocarFaixa(it); });
-        linha.appendChild(agora);
-      }
-      linha.addEventListener('click', () => pedirMusica(it));
-      caixa.appendChild(linha);
-    });
-  } catch (err) {
-    caixa.innerHTML = '<div class="musicmsg">Não deu pra buscar: ' + err.message + '</div>';
+    if (!r.ok) return recadoMusica(d.erro || 'Não deu pra buscar (erro ' + r.status + ').');
+    // Link de uma musica so: toca (ou vai para a fila) direto, sem mais cliques.
+    if (d.tocar) pedirMusica(d.tocar);
+    if (d.itens && d.itens.length) mostrarResultados(d);
+    else if (!d.tocar) recadoMusica(d.aviso || 'Nada encontrado.');
+  } catch {
+    if (vez === buscaAtual) recadoMusica('Não deu pra buscar. Confere sua internet e tenta de novo.');
   }
 });
+
+// Resultado da busca, ou as musicas de um album/playlist (d.lista = nome dele).
+function mostrarResultados(d) {
+  const caixa = $('musicResults');
+  // Com musica tocando, clicar numa faixa poe ela na fila; o botao de play
+  // ao lado toca na hora, passando na frente.
+  const vaiPraFila = !!musicaAtual && !musicaAcabou;
+  const dica = vaiPraFila ? 'Clique numa música para pôr na fila. O botão ao lado toca na hora.' : '';
+  if (d.aviso || (dica && !d.lista)) recadoMusica(d.aviso || dica); else caixa.innerHTML = '';
+  if (d.lista) {
+    const topo = document.createElement('div');
+    topo.className = 'mlista';
+    const nome = document.createElement('div');
+    nome.className = 'n'; nome.textContent = d.lista;
+    const quantas = document.createElement('small');
+    quantas.textContent = d.itens.length + (d.itens.length === 1 ? ' música' : ' músicas') + (d.tocar ? ' além dessa' : '');
+    nome.appendChild(quantas);
+    const todas = document.createElement('button');
+    todas.type = 'button';
+    todas.textContent = vaiPraFila ? 'Pôr na fila' : 'Tocar tudo';
+    todas.addEventListener('click', () => pedirLista(d.itens));
+    topo.append(nome, todas);
+    caixa.appendChild(topo);
+  }
+  d.itens.forEach(it => {
+    const linha = document.createElement('div');
+    linha.className = 'mres';
+    linha.title = vaiPraFila ? 'Pôr na fila' : 'Tocar';
+    const img = document.createElement('img');
+    img.alt = ''; img.loading = 'lazy';
+    porCapa(img, it, 'default');
+    const txt = document.createElement('div');
+    txt.className = 'txt';
+    const t = document.createElement('div'); t.className = 't'; t.textContent = it.titulo;
+    const c = document.createElement('div'); c.className = 'c'; c.textContent = it.canal;
+    txt.append(t, c);
+    linha.append(img, txt);
+    if (vaiPraFila) {
+      const agora = document.createElement('button');
+      agora.type = 'button';
+      agora.className = 'agora';
+      agora.title = 'Tocar agora (passa na frente da fila)';
+      agora.innerHTML = ICO_PLAY;
+      agora.addEventListener('click', ev => { ev.stopPropagation(); tocarFaixa(it); });
+      linha.appendChild(agora);
+    }
+    linha.addEventListener('click', () => pedirMusica(it));
+    caixa.appendChild(linha);
+  });
+  caixa.scrollTop = 0;
+}
 
 // Relogio do player: move a barrinha e, de quebra, corrige a deriva. Cada
 // navegador toca por conta propria, entao com o tempo eles se afastam.
 setInterval(() => {
-  if (!ytPronto || !musicaAtual) return;
+  const t = tocadorPronto();
+  if (!t) { querendoTocarDesde = 0; mostrarDesbloqueio(false); return; }
+  const vivo = faixaAoVivo();
   let dur = 0;
-  try { dur = ytPlayer.getDuration() || 0; } catch {}
+  try { dur = t.dur(); } catch {}
   const pos = posicaoAtual();
-  $('musicTime').textContent = mmss(pos);
+  $('musicTime').textContent = vivo ? 'ao vivo' : mmss(pos);
 
   // Deveria estar tocando e nao esta? Depois de 2s sem sair do lugar, o
   // navegador barrou — oferece o toque manual.
-  let estado = -1;
-  try { estado = ytPlayer.getPlayerState(); } catch {}
-  const andando = estado === YT.PlayerState.PLAYING || estado === YT.PlayerState.BUFFERING;
+  let andando = false;
+  try { andando = t.andando(); } catch {}
   if (musicaTocando && !andando) {
     if (!querendoTocarDesde) querendoTocarDesde = Date.now();
     if (Date.now() - querendoTocarDesde > 2000) mostrarDesbloqueio(true);
@@ -2272,6 +2495,8 @@ setInterval(() => {
     querendoTocarDesde = 0;
     mostrarDesbloqueio(false);
   }
+  $('musicSeek').disabled = vivo;
+  if (vivo) { $('musicSeek').value = 0; return; }
   if (!arrastandoSeek && dur > 0) {
     $('musicSeek').max = dur;
     $('musicSeek').value = Math.min(pos, dur);
@@ -2280,7 +2505,7 @@ setInterval(() => {
     const alvo = posicaoEsperada();
     if (alvo < dur && Math.abs(pos - alvo) > 2) {
       aplicandoRemoto = true;
-      try { ytPlayer.seekTo(alvo, true); } catch {}
+      try { t.ir(alvo); } catch {}
       destravarDepois();
     }
   }
@@ -2452,7 +2677,7 @@ function connectWS() {
       // Levo junto a faixa que estou tocando: se o WebSocket caiu no momento
       // em que eu escolhi a musica, e aqui que a sala fica sabendo dela.
       musica: musicaAtual, musicaTocando, musicaPos: posicaoEsperada(),
-      musicaAcabou, fila
+      musicaAcabou, fila: filaQueCabe()
     }));
     // Keepalive: trafego constante impede tuneis (ngrok) de derrubar por ociosidade.
     clearInterval(pingTimer);
@@ -2530,11 +2755,12 @@ function handleMsg(msg) {
   }
 
   if (msg.type === 'queue-full') {
-    $('musicResults').innerHTML = '';
-    const aviso = document.createElement('div');
-    aviso.className = 'musicmsg';
-    aviso.textContent = 'A fila está cheia (' + msg.limite + ' músicas). Tire alguma para pôr outra.';
-    $('musicResults').appendChild(aviso);
+    recadoMusica('A fila está cheia (' + msg.limite + ' músicas). Tire alguma para pôr outra.');
+    return;
+  }
+
+  if (msg.type === 'music-aviso') {
+    recadoMusica(msg.texto);
     return;
   }
 

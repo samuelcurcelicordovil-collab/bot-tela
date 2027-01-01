@@ -7,6 +7,7 @@ const { ExpressPeerServer } = require('peer');
 const { WebSocketServer } = require('ws');
 const { default: DottedMap } = require('dotted-map');
 const compression = require('compression');
+const links = require('./links');
 
 // ============================================================
 // Caixa-preta
@@ -88,7 +89,7 @@ function lerChaveYoutube() {
   try { return fs.readFileSync(path.join(__dirname, 'youtube.txt'), 'utf8').trim() || null; }
   catch { return null; }
 }
-const CHAVE_YT = lerChaveYoutube();
+links.usarChave(lerChaveYoutube());
 
 // A chave do token deriva da propria senha, entao reiniciar o servidor nao
 // desloga ninguem — e trocar a senha invalida todos os acessos de uma vez.
@@ -292,42 +293,35 @@ app.get('/api/ice', async (req, res) => {
 });
 
 // ============================================================
-// Busca de musica
+// Busca de musica, por nome ou por link (o trabalho de verdade e do links.js)
 //
 // O navegador nunca fala com o YouTube direto: pede pra ca, e nos
 // perguntamos por ele. E o mesmo motivo do /api/ice — segredo do servidor
 // nao pode vazar pro cliente.
-//
-// Cada busca custa 100 unidades da cota gratis (10.000/dia), entao da
-// umas 100 buscas por dia na conta inteira.
 // ============================================================
 app.get('/api/buscar-musica', async (req, res) => {
   if (!tokenValido(req.query.t)) return res.status(401).json({ erro: 'sem autorizacao' });
-  if (!CHAVE_YT) {
-    return res.status(503).json({ erro: 'sem chave', dica: 'defina YOUTUBE_API_KEY ou crie o arquivo youtube.txt' });
-  }
-  const q = String(req.query.q || '').trim().slice(0, 100);
+  const q = String(req.query.q || '').trim().slice(0, 2000);
   if (!q) return res.json({ itens: [] });
   try {
-    const url = 'https://www.googleapis.com/youtube/v3/search'
-      + '?part=snippet&type=video&videoEmbeddable=true&maxResults=8'
-      + '&q=' + encodeURIComponent(q) + '&key=' + CHAVE_YT;
-    const r = await fetch(url);
-    if (!r.ok) throw new Error('YouTube respondeu ' + r.status);
-    const dados = await r.json();
-    res.json({
-      itens: (dados.items || []).map(i => ({
-        id: i.id.videoId,
-        titulo: decodificarHtml(i.snippet.title),
-        canal: decodificarHtml(i.snippet.channelTitle),
-        capa: (i.snippet.thumbnails && i.snippet.thumbnails.default || {}).url || ''
-      }))
-    });
+    const link = links.acharLink(q);
+    res.json(link ? await links.resolver(link) : { itens: await links.procurar(q) });
   } catch (err) {
-    console.error('busca de musica falhou:', err.message);
-    res.status(502).json({ erro: err.message });
+    const { status, texto } = erroDeMusica(err);
+    res.status(status).json({ erro: texto, semChave: !!err.semChave });
   }
 });
+
+function erroDeMusica(err) {
+  if (err instanceof links.ErroLink) return { status: 422, texto: err.message };
+  if (err.semChave) return { status: 503, texto: 'A busca precisa de uma chave da API do YouTube.' };
+  console.error('busca de musica falhou:', err.message);
+  if (err.cota) {
+    return { status: 429, texto: 'As buscas do YouTube de hoje acabaram (o limite é por dia). '
+      + 'Link do YouTube, do SoundCloud e de arquivo de som continua funcionando.' };
+  }
+  return { status: 502, texto: 'O YouTube não respondeu. Tenta de novo daqui a pouco.' };
+}
 
 const server = http.createServer(app);
 
@@ -399,7 +393,7 @@ const musicas = new Map(); // codigo -> { video, tocando, posicao, em, porQuem, 
 // a faixa atual acaba o servidor puxa a proxima. A fila mora AQUI, e nao em
 // cada navegador, porque so um lugar pode decidir a ordem e a hora de avancar:
 // quando a musica acaba, todos os navegadores avisam quase ao mesmo tempo.
-const filas = new Map(); // codigo -> [{ uid, id, titulo, canal, capa, porQuem }]
+const filas = new Map(); // codigo -> [{ uid, porQuem, ...faixa }] (faixa: ver limparFaixa no links.js)
 const LIMITE_FILA = 50;
 let proximoUid = 1;
 
@@ -439,29 +433,69 @@ function musicaAgora(m) {
   };
 }
 
-// Tudo que vem do navegador e corta no tamanho — o cliente pode mandar
-// qualquer coisa, e isto aqui vai ser reenviado pra sala inteira.
-// O YouTube devolve o titulo com entidades HTML ("Should&#39;ve"). Como a
-// gente escreve com textContent, sem desfazer isso o usuario le o codigo cru.
-function decodificarHtml(t) {
-  return String(t)
-    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
-    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCharCode(parseInt(n, 16)))
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&amp;/g, '&');   // por ultimo: senao desfaria os outros antes da hora
+// ============================================================
+// Trocar a faixa da sala
+//
+// Faixa de playlist do Spotify, Deezer ou Apple chega so com o nome: o video
+// do YouTube e procurado quando chega a vez dela, e nao ao entrar na fila.
+// Cada busca sai da cota do dia, e muita musica da fila nunca chega a tocar.
+// ============================================================
+function tocarNaSala(code, video, porQuem, { posicao = 0, menos = null } = {}) {
+  const room = rooms.get(code);
+  if (!room) return;
+  const estado = { video, tocando: true, posicao, em: Date.now(), porQuem };
+  musicas.set(code, estado);
+  // Quem pediu ja esta tocando; so precisa da resposta se for faixa so de nome.
+  broadcast(room, musicaAgora(estado), video.fonte === 'nome' ? null : menos);
+  if (video.fonte === 'nome') return procurarFaixa(code, estado);
+  // Ja deixa achada a proxima, para nao ter silencio entre uma e outra.
+  const proxima = (filas.get(code) || [])[0];
+  if (proxima && proxima.fonte === 'nome') links.acharNoYoutube(proxima).catch(() => {});
 }
 
-function limparVideo(v) {
-  if (!v || !v.id) return null;
-  return {
-    id: String(v.id).slice(0, 20),
-    titulo: String(v.titulo || '').slice(0, 120),
-    canal: String(v.canal || '').slice(0, 60),
-    capa: String(v.capa || '').slice(0, 300)
-  };
+async function procurarFaixa(code, estado) {
+  const { video } = estado;
+  let achada = null, erro = null;
+  try { achada = await links.acharNoYoutube(video); } catch (err) { erro = err; }
+  // Pularam, pararam ou a sala esvaziou enquanto procurava.
+  const room = rooms.get(code);
+  if (!room || musicas.get(code) !== estado) return;
+  if (achada) return tocarNaSala(code, achada, estado.porQuem);
+  broadcast(room, { type: 'music-aviso', texto: erroDeMusica(erro).texto });
+  if (erro instanceof links.ErroLink) return avancarFila(code, { fim: true });
+  // Sem cota (ou com o YouTube fora do ar) a proxima falharia igual, e a fila
+  // inteira ia embora em segundos. Para aqui e deixa a fila como esta.
+  const parado = { video: null, tocando: false, posicao: 0, em: Date.now(), porQuem: estado.porQuem };
+  musicas.set(code, parado);
+  broadcast(room, musicaAgora(parado));
+}
+
+// Passa para a proxima da fila. 'fim': a faixa acabou sozinha (ou nao toca);
+// sem isso, foi alguem que apertou "Pular".
+function avancarFila(code, { fim = false, porQuem = '' } = {}) {
+  const room = rooms.get(code);
+  const atual = musicas.get(code);
+  const fila = filas.get(code) || [];
+  const proxima = fila.shift();
+  if (proxima) {
+    const { uid, porQuem: dono, ...video } = proxima;
+    tocarNaSala(code, video, dono);
+    mandarFila(room, code);
+    return;
+  }
+  if (!atual || !atual.video) return;
+  let estado;
+  if (fim) {
+    // Acabou e nao ha proxima: a faixa fica la, parada e marcada como
+    // terminada, para o proximo pedido tocar na hora em vez de ir pra fila.
+    if (atual.acabou) return;
+    estado = { ...atual, tocando: false, posicao: musicaAgora(atual).posicao, em: Date.now(), acabou: true };
+  } else {
+    // Pular sem nada na fila e o mesmo que parar a musica.
+    estado = { video: null, tocando: false, posicao: 0, em: Date.now(), porQuem };
+  }
+  musicas.set(code, estado);
+  broadcast(room, musicaAgora(estado));
 }
 
 function listMembers(room) {
@@ -574,48 +608,44 @@ roomWss.on('connection', (ws) => {
       const room = rooms.get(myRoom);
       const eu = room && room.get(myId);
       if (!eu) return;
-      const video = limparVideo(msg.video);
+      const video = links.limparFaixa(msg.video);
+      if (msg.video && !video) return;
       // Aviso atrasado sobre uma faixa que ja nao e a atual (uma aba antiga
       // dizendo que a musica ANTERIOR acabou, depois de a fila ja ter andado).
       // Obedecer faria a sala voltar para a faixa velha, parada.
       const antes = musicas.get(myRoom);
       if (video && !msg.tocando && antes && antes.video && antes.video.id !== video.id) return;
-      const estado = {
-        video,
-        tocando: !!msg.tocando,
-        posicao: Math.max(0, Number(msg.posicao) || 0),
-        em: Date.now(),
-        porQuem: eu.name
-      };
+      const posicao = Math.max(0, Number(msg.posicao) || 0);
+      if (video && msg.tocando) return tocarNaSala(myRoom, video, eu.name, { posicao, menos: myId });
+      const estado = { video, tocando: false, posicao, em: Date.now(), porQuem: eu.name };
       musicas.set(myRoom, estado);
       broadcast(room, musicaAgora(estado), myId);
       return;
     }
 
-    // Pedir uma musica: com a sala em silencio (ou com a ultima faixa ja
-    // terminada) ela toca na hora; com outra tocando, entra no fim da fila.
+    // Pedir uma musica (ou varias, de um album): com a sala em silencio, ou com
+    // a ultima faixa ja terminada, a primeira toca na hora; o resto entra no
+    // fim da fila.
     if (msg.type === 'queue-add' && myRoom) {
       const room = rooms.get(myRoom);
       const eu = room && room.get(myId);
       if (!eu) return;
-      const video = limparVideo(msg.video);
-      if (!video) return;
+      const videos = (Array.isArray(msg.videos) ? msg.videos : [msg.video])
+        .slice(0, LIMITE_FILA).map(links.limparFaixa).filter(Boolean);
+      if (!videos.length) return;
       const atual = musicas.get(myRoom);
-      if (!atual || !atual.video || atual.acabou) {
-        const estado = { video, tocando: true, posicao: 0, em: Date.now(), porQuem: eu.name };
-        musicas.set(myRoom, estado);
-        broadcast(room, musicaAgora(estado));
-        return;
-      }
+      const livre = !atual || !atual.video || atual.acabou;
+      const primeira = livre ? videos.shift() : null;
       if (!filas.has(myRoom)) filas.set(myRoom, []);
       const fila = filas.get(myRoom);
-      const cabe = fila.length < LIMITE_FILA;
-      if (cabe) fila.push({ uid: proximoUid++, ...video, porQuem: eu.name });
-      mandarFila(room, myRoom);
-      if (!cabe) sendTo(ws, { type: 'queue-full', limite: LIMITE_FILA });
+      const entram = videos.slice(0, LIMITE_FILA - fila.length);
+      entram.forEach(v => fila.push({ uid: proximoUid++, ...v, porQuem: eu.name }));
+      if (primeira) tocarNaSala(myRoom, primeira, eu.name);
+      if (videos.length) mandarFila(room, myRoom);
+      if (entram.length < videos.length) sendTo(ws, { type: 'queue-full', limite: LIMITE_FILA });
       // Quem pediu pode ter comecado a tocar a faixa por conta propria, achando
       // que a sala estava em silencio: devolve o que esta tocando de verdade.
-      if (msg.toquei) sendTo(ws, musicaAgora(atual));
+      if (msg.toquei && !livre) sendTo(ws, musicaAgora(atual));
       return;
     }
 
@@ -649,25 +679,20 @@ roomWss.on('connection', (ws) => {
       const atual = musicas.get(myRoom);
       const idAtual = atual && atual.video ? atual.video.id : '';
       if (String(msg.de || '') !== idAtual) return;
-      const fila = filas.get(myRoom) || [];
-      const proxima = fila.shift();
-      let estado;
-      if (proxima) {
-        const { uid, porQuem, ...video } = proxima;
-        estado = { video, tocando: true, posicao: 0, em: Date.now(), porQuem };
-      } else if (msg.fim) {
-        // Acabou e nao ha proxima: a faixa fica la, parada e marcada como
-        // terminada, para o proximo pedido tocar na hora em vez de ir pra fila.
-        if (!idAtual || atual.acabou) return;
-        estado = { ...atual, tocando: false, posicao: musicaAgora(atual).posicao, em: Date.now(), acabou: true };
-      } else {
-        // Pular sem nada na fila e o mesmo que parar a musica.
-        if (!idAtual) return;
-        estado = { video: null, tocando: false, posicao: 0, em: Date.now(), porQuem: eu.name };
-      }
-      musicas.set(myRoom, estado);
-      broadcast(room, musicaAgora(estado));
-      if (proxima) mandarFila(room, myRoom);
+      if (!msg.fim && !idAtual && !(filas.get(myRoom) || []).length) return;
+      avancarFila(myRoom, { fim: !!msg.fim, porQuem: eu.name });
+      return;
+    }
+
+    // O som do link nao abriu no navegador de alguem. Pode ser so com a pessoa
+    // (iPhone nao toca todo formato), entao so pula com mais da metade da sala.
+    if (msg.type === 'music-erro' && myRoom) {
+      const room = rooms.get(myRoom);
+      const atual = musicas.get(myRoom);
+      if (!room || !room.get(myId) || !atual || !atual.video || atual.acabou || String(msg.de) !== atual.video.id) return;
+      atual.erros = (atual.erros || new Set()).add(myId);
+      const falharam = [...atual.erros].filter(id => room.has(id)).length;
+      if (falharam * 2 > room.size) avancarFila(myRoom, { fim: true });
       return;
     }
 
@@ -742,7 +767,7 @@ roomWss.on('connection', (ws) => {
       // So vale quando o servidor nao sabe NADA da musica desta sala — o caso
       // tipico e o servidor ter reiniciado. Se ja houve qualquer mudanca aqui,
       // inclusive alguem parar a musica, o servidor e quem manda.
-      const trazida = limparVideo(msg.musica);
+      const trazida = links.limparFaixa(msg.musica);
       if (trazida && !musicas.has(code)) {
         const semeada = {
           video: trazida,
@@ -756,13 +781,14 @@ roomWss.on('connection', (ws) => {
         // Quem ja estava na sala tambem precisa saber, senao so os proximos
         // a entrar ouviriam essa faixa.
         broadcast(room, musicaAgora(semeada));
+        if (trazida.fonte === 'nome' && semeada.tocando) procurarFaixa(code, semeada);
       }
       // A mesma regra vale para a fila: se o servidor reiniciou e nao sabe
       // nada da fila desta sala, o primeiro que volta traz a que ele tinha.
       if (Array.isArray(msg.fila) && msg.fila.length && !filas.has(code)) {
         const trazidas = [];
         msg.fila.slice(0, LIMITE_FILA).forEach(item => {
-          const v = limparVideo(item);
+          const v = links.limparFaixa(item);
           if (v) trazidas.push({ uid: proximoUid++, ...v, porQuem: String((item && item.porQuem) || name).slice(0, 24) });
         });
         filas.set(code, trazidas);
