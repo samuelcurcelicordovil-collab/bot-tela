@@ -2,7 +2,13 @@
 <html lang="pt-BR">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<!-- viewport-fit: usa a tela toda em celular com recorte (as bordas seguras vao
+     no CSS). interactive-widget: o teclado encolhe a pagina em vez de cobrir. -->
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#232428">
+<link rel="manifest" href="app.webmanifest">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Bot Tela">
 <title>Bot Tela - LOL 2</title>
 <link rel="icon" type="image/png" href="icone-lol2-64.png">
 <link rel="apple-touch-icon" href="icone-lol2-180.png">
@@ -282,16 +288,6 @@
   #chatInput { min-width: 0; padding: 9px; }
   #chatForm button { padding: 8px 12px; }
 
-  @media (max-width: 760px) {
-    #stage { display: flex; flex-direction: column; }
-    #salaView, #chatPanel, #musicPanel { width: 100%; }
-    #salaView { height: auto; flex: none; }
-    #musicPanel { order: 3; flex: none; }
-    /* Gestos exigem ~18 MB e deteccao quadro a quadro: so no computador. */
-    #btnGestos, #paneEfeitos .camnota { display: none; }
-    #chatPanel { order: 4; height: 320px; min-height: 0; }
-  }
-
   /* ---------- SALA: GRADE E DESTAQUE (estilo Discord) ---------- */
   /* Cada pessoa e cada transmissao e um .quadro. Na grade eles dividem o
      espaco (a largura vem do JS, em arrumarGrade); no destaque um deles vai
@@ -300,7 +296,9 @@
   #salaView.foco #palco { display: flex; flex: 1; }
   #mosaico {
     flex: 1; min-height: 0; display: flex; flex-wrap: wrap; gap: 12px;
-    justify-content: center; align-content: center; overflow-y: auto;
+    /* safe: quando nao cabe tudo, comeca do topo. Sem isto a primeira fileira
+       passava para cima da area e nao dava para rolar ate ela. */
+    justify-content: center; align-content: safe center; overflow-y: auto;
   }
   #salaView.foco #mosaico {
     flex: 0 0 auto; height: 112px; flex-wrap: nowrap; align-content: stretch;
@@ -416,16 +414,6 @@
   #salaView.foco #mosaico .framemsg .d,
   #salaView.foco #mosaico .framemsg .big { display: none; }
   #salaView.foco #mosaico .framemsg .t { font-size: .72rem; }
-  /* Celular: a sala nao tem altura fixa, entao o destaque tem 16:9 proprio.
-     (Fica depois das regras acima para valer por cima delas.) */
-  @media (max-width: 760px) {
-    #salaView.foco #palco { flex: none; aspect-ratio: 16/9; }
-    #salaView:fullscreen #palco { flex: 1; aspect-ratio: auto; }
-    #salaView.foco #mosaico { height: 88px; }
-    /* Barra do destaque enxuta: no celular o volume e nos botoes do aparelho. */
-    #btnShowCam span, #btnNitidez span, #volRange { display: none; }
-    #btnShowCam, #btnNitidez { padding: 8px; }
-  }
 
   /* ---------- BRILHO NA BORDA (segue o mouse, tipo Aceternity) ---------- */
   /* --glow-opacity/--glow-angle sao escritos via JS (efeitoGlow mais abaixo). */
@@ -692,11 +680,6 @@
     position: fixed; right: 12px; bottom: 8px; z-index: 60; pointer-events: none;
     font-size: .7rem; color: #7d838b; font-variant-numeric: tabular-nums;
   }
-  @media (max-width: 760px) {
-    /* So o numero: com o codigo, encostaria nos botoes da barra de baixo. */
-    #versao { right: 8px; bottom: 4px; font-size: .62rem; }
-    #versao .commit { display: none; }
-  }
   .entrar-credito {
     position: absolute; left: 0; right: 0; bottom: 26px; text-align: center;
     font-size: .78rem; letter-spacing: .5px; color: #6a6f76;
@@ -741,6 +724,193 @@
   .maisopcoes .field { margin-top: 12px; }
   .maisopcoes .field label { display: block; font-size: .8rem; color: #9aa0a6; margin-bottom: 6px; }
   .maisopcoes .hint { font-size: .76rem; color: #6a6f76; margin-top: 6px; line-height: 1.45; }
+
+  /* ============================================================
+     CELULAR
+     As classes vem do JS (medirTela): html.celular; .deitado (aparelho na
+     horizontal); .teclado (teclado aberto); data-aba = sala | chat | musica.
+     Uma coisa por vez na tela, com abas embaixo. Com uma transmissao aberta o
+     video fica fixo em cima e a aba muda so o que aparece embaixo dele.
+     ============================================================ */
+  #rodape { flex: none; }
+  #abas, .virarctl { display: none; }
+  html.sem-pip .qbtn.pip, html.sem-pip .camctl [data-act=pip] { display: none !important; }
+
+  html.celular body { height: 100dvh; overscroll-behavior: none; -webkit-tap-highlight-color: transparent; }
+  html.celular button, html.celular .quadro, html.celular .sinal { touch-action: manipulation; }
+  /* Fixo e com a altura medida: com o teclado aberto, o campo de texto fica
+     colado em cima dele em vez de sumir atras. */
+  html.celular #app {
+    position: fixed; left: 0; right: 0; top: var(--topo-app, 0px); height: var(--alt-app, 100dvh);
+  }
+  /* Abaixo de 16px o iPhone da zoom na pagina inteira ao tocar no campo. */
+  html.celular input[type=text], html.celular input[type=password], html.celular select { font-size: 16px; }
+
+  /* --- barra de cima: uma linha so --- */
+  html.celular .topbar {
+    flex-wrap: nowrap; gap: 8px;
+    padding: calc(6px + env(safe-area-inset-top)) calc(12px + env(safe-area-inset-right)) 6px calc(12px + env(safe-area-inset-left));
+  }
+  html.celular .servername { white-space: nowrap; }
+  html.celular .topbar .count { white-space: nowrap; }
+  html.celular #upBadge, html.celular #relayBadge { display: none !important; }
+  html.celular .iconbtn { min-width: 36px; min-height: 36px; padding: 0; flex: none; }
+  html.celular .mename {
+    flex: none; width: 32px; height: 32px; border-radius: 50%; background: #5865f2;
+    display: flex; align-items: center; justify-content: center; font-size: 0;
+  }
+  html.celular .mename::before { content: attr(data-ini); font-size: .74rem; font-weight: 700; color: #fff; }
+  html.celular #diagPanel { max-height: 60%; overflow-y: auto; }
+  html.celular #somBanner button { padding: 7px 12px; }
+
+  /* --- abas --- */
+  html.celular #stage { display: flex; flex-direction: column; gap: 0; padding: 0; overflow: hidden; }
+  html.celular #salaView { width: 100%; height: auto; min-height: 0; flex: 1 1 0; gap: 0; }
+  html.celular #salaView:not(.foco) { padding: 10px; }
+  html.celular #chatPanel, html.celular #musicPanel {
+    display: none; width: 100%; height: auto; min-height: 0; flex: 1 1 0;
+    border: 0; border-radius: 0;
+  }
+  html.celular[data-aba=chat] #chatPanel, html.celular[data-aba=musica] #musicPanel { display: flex; }
+  html.celular:not([data-aba=sala]) #salaView { flex: none; }
+  html.celular:not([data-aba=sala]) #salaView:not(.foco),
+  html.celular:not([data-aba=sala]) #salaView.foco #mosaico { display: none; }
+  html.celular .chathead { padding: 9px 14px; }
+  html.celular .chathead small { display: none; }
+  html.celular .chatmsg .chatname { font-size: .82rem; }
+  html.celular .chatmsg .chattext { font-size: .96rem; }
+  html.celular #chatForm, html.celular #musicForm { align-items: center; padding: 8px 10px; }
+  html.celular #chatForm > button, html.celular #musicForm button { min-height: 42px; }
+  html.celular #chatInput, html.celular #musicQuery { min-height: 42px; }
+
+  html.celular #musicPanel { overflow-y: auto; }
+  html.celular #musicPanel > * { flex: none; }
+  html.celular .musicbar { padding: 9px 14px; }
+  html.celular .musicbar button { width: 42px; height: 42px; }
+  html.celular #btnMusicUnlock { padding: 13px; font-size: .95rem; }
+  html.celular #queueList { max-height: none; }
+  html.celular #musicResults { max-height: none; flex: 1 1 auto; min-height: 90px; }
+  html.celular .mres { padding: 9px 12px; }
+  html.celular .mres .t { font-size: .88rem; }
+  html.celular .qitem button, html.celular .mres .agora { width: 38px; height: 38px; }
+  html.celular #musicForm { margin-top: auto; position: sticky; bottom: 0; background: #232428; }
+
+  /* --- rodape: controles da sala e abas --- */
+  html.celular #rodape {
+    background: #232428; border-top: 1px solid #2f3136;
+    padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+  html.celular #controls { justify-content: space-evenly; gap: 0; padding: 8px 8px 2px; border-top: 0; }
+  html.celular:not([data-aba=sala]) #controls { display: none; }
+  html.celular .ctl { min-width: 58px; gap: 3px; }
+  html.celular .ctl button { width: 46px; height: 46px; }
+  html.celular .ctl.dadoctl { position: static; }
+  html.celular.cam-ligada .virarctl { display: flex; }
+  /* Navegador de celular nao deixa site nenhum transmitir a tela. */
+  html.celular.sem-tela .sharectl { display: none; }
+  /* Na aba do chat o dado vai para o lado do campo: e no chat que ele aparece. */
+  html.celular #chatForm .dadoctl { flex: none; min-width: 0; }
+  html.celular #chatForm .dadoctl .lbl { display: none; }
+  html.celular #chatForm .dadoctl button { width: 42px; height: 42px; }
+  html.celular #abas { display: flex; flex: 1; }
+  .aba {
+    position: relative; flex: 1; display: flex; flex-direction: column; align-items: center; gap: 3px;
+    padding: 8px 4px 7px; background: none; border-radius: 0; color: #9aa0a6; font-size: .72rem;
+  }
+  .aba:hover { background: none; }
+  .aba svg { width: 21px; height: 21px; }
+  .aba.sel { color: #fff; font-weight: 600; }
+  .aba.sel svg { color: #8b95ff; }
+  .aba .aviso {
+    position: absolute; top: 3px; left: calc(50% + 7px); min-width: 17px; height: 17px; padding: 0 4px;
+    display: none; align-items: center; justify-content: center; border-radius: 9px;
+    background: #da373c; color: #fff; font-size: .66rem; font-weight: 700;
+  }
+  .aba .aviso.on { display: flex; }
+  html.celular.teclado .topbar, html.celular.teclado #rodape { display: none; }
+
+  /* Filtros da camera: logo acima do rodape. Gestos exigem ~18 MB e deteccao
+     quadro a quadro: so no computador. */
+  html.celular #camPanel {
+    bottom: calc(128px + env(safe-area-inset-bottom)); width: calc(100% - 20px);
+    max-height: 45%; overflow-y: auto;
+  }
+  html.celular .filtrochip { padding: 9px 14px; font-size: .84rem; }
+  html.celular #btnGestos, html.celular #paneEfeitos .camnota { display: none; }
+
+  /* --- quadros --- */
+  html.celular .quadro .qbtn { width: 34px; height: 34px; }
+  html.celular .quadro .qbtn svg { width: 16px; height: 16px; }
+  html.celular .quadro .camvolta { padding: 9px 12px; }
+  html.celular .camhint, html.celular .camctl [data-act=full] { display: none; }
+  html.celular .camctl button { padding: 6px 9px; }
+
+  /* --- uma transmissao (ou camera) aberta --- */
+  /* A barra de cima some: a seta dela (sair da sala) ficaria colada na seta de
+     voltar, igualzinha, e o video ganha esse espaco. */
+  html.celular #app:has(#salaView.foco) .topbar { display: none; }
+  html.celular #focoBar {
+    position: relative; flex-wrap: nowrap; gap: 6px; background: #1f2023;
+    padding: calc(6px + env(safe-area-inset-top)) 10px 6px;
+  }
+  html.celular #focoBar .spacer, html.celular #btnBackTxt, html.celular #focoBar .live-badge,
+  html.celular #btnNitidez span, html.celular #btnShowCam span,
+  html.celular #volRange, html.celular #btnFileira { display: none; }
+  html.celular #focoBar button { width: 38px; height: 38px; padding: 0; justify-content: center; flex: none; }
+  html.celular #focoBar .who { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* Qualidade: so as barrinhas. Tocar abre a explicacao por cima do video. */
+  html.celular .sinal { height: 38px; padding: 0 11px; flex: none; }
+  html.celular .sinal:not(.aberto) .rot { display: none; }
+  html.celular .sinal.aberto {
+    position: absolute; left: 10px; right: 10px; top: calc(100% + 6px); z-index: 8;
+    height: auto; padding: 11px 13px; white-space: normal; flex-wrap: wrap; line-height: 1.45;
+    box-shadow: 0 8px 24px rgba(0,0,0,.6);
+  }
+  html.celular .sinal.aberto .det { flex-basis: 100%; }
+  html.celular #salaView.foco #palco { flex: none; width: 100%; aspect-ratio: 16/9; }
+  html.celular.teclado #salaView.foco #palco { max-height: calc(var(--alt-app) * .4); }
+  html.celular.teclado #salaView.foco #focoBar, html.celular.teclado .chathead { display: none; }
+  html.celular #palco .quadro { border: 0; border-radius: 0; }
+  html.celular #palco .quadro .nome { display: none; }
+  html.celular #salaView.foco #mosaico {
+    display: flex; flex: 1 1 0; height: auto; flex-wrap: wrap; gap: 8px; padding: 10px;
+    align-content: flex-start; justify-content: flex-start; overflow: hidden auto;
+  }
+  html.celular #salaView.foco #mosaico .quadro { width: calc(50% - 4px); height: auto; }
+
+  /* --- cinema: aparelho deitado, ou tela cheia ---
+     So o video. Um toque mostra a barra, que some sozinha. */
+  html.celular #salaView.cinema { position: fixed; inset: 0; z-index: 30; background: #000; padding: 0; }
+  html.celular #salaView.cinema #palco { flex: 1 1 0; aspect-ratio: auto; max-height: none; }
+  html.celular #salaView.cinema #mosaico,
+  html.celular #salaView.cinema .selos,
+  html.celular #salaView.cinema .acoes,
+  html.celular #salaView.cinema .switchbtn { display: none; }
+  html.celular #salaView.cinema #focoBar {
+    display: flex; position: absolute; left: 0; right: 0; top: 0; z-index: 6;
+    padding: calc(8px + env(safe-area-inset-top)) calc(12px + env(safe-area-inset-right)) 26px calc(12px + env(safe-area-inset-left));
+    background: linear-gradient(rgba(0,0,0,.8), transparent);
+    opacity: 0; pointer-events: none; transition: opacity .2s;
+  }
+  html.celular #salaView.cinema.barra #focoBar { opacity: 1; pointer-events: auto; }
+
+  /* --- deitado, fora do cinema: controles e abas lado a lado --- */
+  html.celular.deitado #rodape { display: flex; align-items: center; }
+  html.celular.deitado #controls { flex: 1; padding: 5px 8px; }
+  html.celular.deitado .ctl .lbl { display: none; }
+  html.celular.deitado .ctl button { width: 40px; height: 40px; }
+  html.celular.deitado #camPanel { bottom: 60px; max-height: 70%; }
+
+  /* --- entrada e janelas --- */
+  /* A versao so na tela de entrada: dentro da sala ela cairia em cima das abas. */
+  html.celular #versao { display: none; }
+  html.celular body:has(#entrarBackdrop.open) #versao { display: block; bottom: calc(6px + env(safe-area-inset-bottom)); }
+  html.celular.deitado .entrar-nome.foto { width: min(40vw, 46vh); }
+  html.celular.deitado .entrar-conteudo { transform: translateY(-4vh); }
+  html.celular.deitado .entrar-credito { bottom: 8px; }
+  html.celular .backdrop { padding: 14px; }
+  html.celular .modal { padding: 20px; max-height: 90dvh; }
+  html.celular .modal .actions button { min-height: 46px; }
 </style>
 </head>
 <body>
@@ -807,7 +977,6 @@
 
     <aside id="musicPanel">
       <div class="chathead">Música da sala<small>Todo mundo ouve junto, no mesmo segundo</small></div>
-      <div class="ytbox"><div id="ytFrame"></div></div>
       <div class="musicnow">
         <img id="musicArt" class="musicart" alt="" style="display:none">
         <div class="txt">
@@ -872,9 +1041,10 @@
     </div>
   </div>
 
+  <div id="rodape">
   <div id="controls">
     <div class="ctl dadoctl">
-      <button id="btnDado" title="Rolar um d20 (o resultado aparece no chat para todo mundo)">
+      <button type="button" id="btnDado" title="Rolar um d20 (o resultado aparece no chat para todo mundo)">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 20.5 7v10L12 22l-8.5-5V7z"/><path d="M12 9l5 7.5H7z"/><path d="M12 2v7M3.5 7 12 9l8.5-2M3.5 7 7 16.5l-3.5.5M7 16.5 12 22l5-5.5M20.5 7 17 16.5l3.5.5"/></svg>
         <span class="num"></span>
       </button>
@@ -886,7 +1056,13 @@
       </button>
       <span class="lbl">Câmera</span>
     </div>
-    <div class="ctl">
+    <div class="ctl virarctl">
+      <button id="btnVirar" title="Trocar entre a câmera da frente e a de trás">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 19H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/><path d="M13 5h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-5"/><circle cx="12" cy="12" r="3"/><path d="m18 22-3-3 3-3"/><path d="m6 2 3 3-3 3"/></svg>
+      </button>
+      <span class="lbl">Virar</span>
+    </div>
+    <div class="ctl sharectl">
       <button id="btnShare" title="Transmitir sua tela">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></svg>
       </button>
@@ -899,7 +1075,18 @@
       <span class="lbl">Efeitos</span>
     </div>
   </div>
+  <!-- So no celular: uma coisa por vez na tela. -->
+  <nav id="abas" role="tablist">
+    <button class="aba sel" role="tab" data-aba="sala"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></svg>Sala</button>
+    <button class="aba" role="tab" data-aba="chat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>Chat<span class="aviso" id="avisoChat"></span></button>
+    <button class="aba" role="tab" data-aba="musica"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>Música<span class="aviso" id="avisoMusica" title="Toque para ouvir a música da sala">!</span></button>
+  </nav>
+  </div>
 </div>
+
+<!-- Fora do painel de musica: no celular o painel some ao trocar de aba, e um
+     iframe escondido de verdade para de tocar. -->
+<div class="ytbox"><div id="ytFrame"></div></div>
 
 <div id="versao" aria-label="Versão do Bot Tela"></div>
 
@@ -1370,6 +1557,11 @@ function adicionarMensagemChat(msg) {
     img.loading = 'lazy';
     img.title = 'Clique para abrir em tamanho real';
     img.addEventListener('click', () => window.open(texto, '_blank', 'noopener'));
+    // A imagem so ganha altura depois de baixar: se eu estava no fim do chat,
+    // continua no fim em vez de ela empurrar a ultima mensagem para fora.
+    img.addEventListener('load', () => {
+      if (area.scrollHeight - area.scrollTop - area.clientHeight < img.offsetHeight + 60) area.scrollTop = area.scrollHeight;
+    });
     // Link nao virou imagem de verdade (quebrado, expirou etc): cai pra texto.
     img.addEventListener('error', () => {
       const fallback = document.createElement('div');
@@ -1388,7 +1580,14 @@ function adicionarMensagemChat(msg) {
   area.appendChild(item);
   while (area.children.length > 100) area.firstElementChild.remove();
   area.scrollTop = area.scrollHeight;
+  contarNaoLida();
 }
+
+// No celular, tocar em "Enviar" tirava o foco do campo e o teclado fechava e
+// abria de novo a cada mensagem.
+$('chatForm').querySelector('button[type=submit]').addEventListener('mousedown', e => {
+  if (document.activeElement === $('chatInput')) e.preventDefault();
+});
 
 $('chatForm').addEventListener('submit', e => {
   e.preventDefault();
@@ -1521,6 +1720,7 @@ function receberDado(msg) {
   linha.innerHTML = ICO_D20;
   const rotulo = document.createElement('span');
   rotulo.textContent = 'rolou o d20:';
+  if (msg.peerId !== myPeerId) contarNaoLida();
   const val = document.createElement('span');
   val.className = 'dadoval girando';
   linha.append(rotulo, val);
@@ -1952,6 +2152,7 @@ let querendoTocarDesde = 0;
 
 function mostrarDesbloqueio(on) {
   $('btnMusicUnlock').style.display = on ? 'block' : 'none';
+  $('avisoMusica').classList.toggle('on', on);   // celular: o botao mora em outra aba
 }
 
 $('btnMusicUnlock').addEventListener('click', () => {
@@ -1994,6 +2195,7 @@ $('musicForm').addEventListener('submit', async e => {
   e.preventDefault();
   const q = $('musicQuery').value.trim();
   if (!q) return;
+  if (eCelular()) $('musicQuery').blur();   // fecha o teclado para ver o resultado
   const caixa = $('musicResults');
   caixa.innerHTML = '<div class="musicmsg">Buscando...</div>';
   try {
@@ -2104,6 +2306,7 @@ async function boot() {
   mostrarSparkles = false;
   $('app').style.display = 'flex';
   $('meName').textContent = myName;
+  $('meName').dataset.ini = initials(myName);
   pintarSala(ROOM);
   $('relayBadge').style.display = forcarRelay() ? '' : 'none';
   // A localizacao so serve para o ponto no mapa do fundo: nao segura a
@@ -3270,6 +3473,7 @@ let camSaida = null;       // canvas final, o que vira o stream
 let camSaidaCtx = null;
 let camLoop = 0;
 let camUltimoQuadro = 0;
+let camDeFrente = true;    // celular: qual das cameras esta em uso
 let filtroAtual = localStorage.getItem('botTelaFiltro') || 'normal';
 
 // Gestos: desligado por padrao porque baixa ~18 MB na primeira vez.
@@ -3455,10 +3659,8 @@ $('btnCam').addEventListener('click', async () => {
   if (ligandoCam) return;
   ligandoCam = true;
   try {
-    camBruta = await navigator.mediaDevices.getUserMedia({
-      video: { width: 424, height: 320, frameRate: 24 },
-      audio: false
-    });
+    camDeFrente = true;
+    camBruta = await navigator.mediaDevices.getUserMedia(pedidoDeCamera());
 
     // Sem WebGL (ou sem o arquivo dos filtros) o site nao pode ficar sem
     // camera: manda a imagem crua e segue a vida.
@@ -3508,6 +3710,45 @@ $('btnCam').addEventListener('click', async () => {
     alert('Não consegui acessar a câmera: ' + err.message);
   } finally {
     ligandoCam = false;
+  }
+});
+
+function pedidoDeCamera() {
+  const video = { width: 424, height: 320, frameRate: 24 };
+  if (eCelular()) video.facingMode = camDeFrente ? 'user' : 'environment';
+  return { video, audio: false };
+}
+
+// Celular: troca entre a camera da frente e a de tras. O que a sala recebe e o
+// canvas, entao so muda quem alimenta ele: ninguem ve a camera cair.
+let virandoCam = false;
+$('btnVirar').addEventListener('click', async () => {
+  if (!myCam || !camFonte || virandoCam) return;
+  virandoCam = true;
+  const antes = camDeFrente;
+  try {
+    // O aparelho so abre uma por vez: solta a atual antes de pedir a outra.
+    camBruta.getTracks().forEach(t => t.stop());
+    camDeFrente = !antes;
+    let nova;
+    try {
+      nova = await navigator.mediaDevices.getUserMedia(pedidoDeCamera());
+    } catch {
+      camDeFrente = antes;     // nao tem a outra: volta para a que estava
+      nova = await navigator.mediaDevices.getUserMedia(pedidoDeCamera());
+    }
+    // Desligou a camera enquanto a outra abria.
+    if (!myCam || !camFonte) { nova.getTracks().forEach(t => t.stop()); return; }
+    camBruta = nova;
+    nova.getVideoTracks()[0].addEventListener('ended', stopCam);
+    camFonte.srcObject = nova;
+    try { await camFonte.play(); } catch {}
+    render();
+  } catch (err) {
+    stopCam();
+    mostrarAviso('Não consegui trocar de câmera: ' + (err && err.message || err));
+  } finally {
+    virandoCam = false;
   }
 });
 
@@ -3619,8 +3860,22 @@ function wireCamOverlay(overlay) {
 }
 
 function telaCheia(el) {
-  if (document.fullscreenElement) document.exitFullscreen();
-  else el.requestFullscreen().catch(e => console.warn('tela cheia:', e.message));
+  if (document.fullscreenElement) { document.exitFullscreen(); return; }
+  if (!el.requestFullscreen) { telaCheiaDoIphone(el.querySelector('video')); return; }
+  el.requestFullscreen().then(() => {
+    // Android: ja deita a imagem. No computador isto nao existe ou recusa.
+    if (eCelular() && screen.orientation && screen.orientation.lock) {
+      screen.orientation.lock('landscape').catch(() => {});
+    }
+  }).catch(e => console.warn('tela cheia:', e.message));
+}
+
+// O iPhone nao poe um pedaco da pagina em tela cheia, so o video sozinho, no
+// player dele. Ao sair, ele deixa o video pausado: manda tocar de novo.
+function telaCheiaDoIphone(v) {
+  if (!v || !v.webkitEnterFullscreen) return;
+  v.addEventListener('webkitendfullscreen', () => tocarVideo(v), { once: true });
+  try { v.webkitEnterFullscreen(); } catch (e) { console.warn('tela cheia:', e.message); }
 }
 
 // Pop-up de verdade (Picture-in-Picture do navegador): fica flutuando por
@@ -3982,8 +4237,7 @@ document.addEventListener('keydown', e => {
 aplicarVolume();
 // Tela cheia leva o destaque junto com a fileira de miniaturas, como no Discord.
 function alternarTelaCheia() {
-  if (document.fullscreenElement) document.exitFullscreen();
-  else $('salaView').requestFullscreen().catch(e => console.warn('tela cheia:', e.message));
+  telaCheia($('salaView').requestFullscreen ? $('salaView') : $('palco'));
 }
 $('btnFs').addEventListener('click', alternarTelaCheia);
 
@@ -4062,7 +4316,9 @@ function initials(name) { return name.trim().slice(0, 2).toUpperCase(); }
 function render() {
   const liveCount = [...members.values()].filter(m => m.broadcasting).length;
   $('memberCount').textContent = `${members.size} na sala` +
-    (liveCount ? ` · ${liveCount} ao vivo` : '');
+    (liveCount && !eCelular() ? ` · ${liveCount} ao vivo` : '');
+  // So vira camera quem passa pelo canvas: a troca acontece por baixo dele.
+  document.documentElement.classList.toggle('cam-ligada', !!(myCam && camSaida));
 
   $('btnCam').classList.toggle('on', !!myCam);
   $('btnCam').title = myCam ? 'Desligar câmera' : 'Ligar câmera';
@@ -4079,7 +4335,14 @@ function render() {
     ...ordem.map(id => 'p:' + id)
   ];
   quadros.forEach((q, k) => {
-    if (!chaves.includes(k)) { q.remove(); quadros.delete(k); }
+    if (chaves.includes(k)) return;
+    // A camera por cima do video mora DENTRO do quadro. Se ele some com ela
+    // junto (a pessoa parou de transmitir), ela sai da pagina e todo render()
+    // dai em diante quebrava, ate recarregar.
+    const camDentro = q.querySelector('#watchCam');
+    if (camDentro) $('salaView').appendChild(camDentro);
+    q.remove();
+    quadros.delete(k);
   });
   chaves.forEach(atualizarQuadro);
 
@@ -4116,6 +4379,7 @@ function render() {
   }
 
   renderFocoBar(tf, camPorCima);
+  atualizarCinema();
   arrumarGrade();
   agendarArrumar();
 }
@@ -4225,7 +4489,7 @@ function atualizarQuadro(chave) {
   q.classList.toggle('assistindo', eTela && !souEu && vendo);
 
   const v = q.querySelector('video');
-  v.classList.toggle('self', !eTela && souEu);
+  v.classList.toggle('self', !eTela && souEu && camDeFrente);
   if (eTela) {
     v.volume = volume / 100;
     v.muted = !deveOuvir(id);
@@ -4364,7 +4628,7 @@ function arrumarGrade() {
   if (!n || !W) return;
   const G = 12;
   let largura = 0;
-  if (window.innerWidth <= 760 || !H) {
+  if (!H) {
     const c = n === 1 ? 1 : 2;
     largura = (W - G * (c - 1)) / c;
   } else {
@@ -4374,7 +4638,9 @@ function arrumarGrade() {
       if (w > largura) largura = w;
     }
     // Com muita gente, em vez de quadros minusculos, a grade passa a rolar.
-    largura = Math.max(largura, Math.min(200, W));
+    // No celular em pe, o minimo e meia tela: duas pessoas por linha.
+    const emPe = eCelular() && !document.documentElement.classList.contains('deitado');
+    largura = Math.max(largura, emPe ? (W - G) / 2 : Math.min(200, W));
   }
   const px = Math.floor(largura) + 'px';
   tiles.forEach(q => { if (q.style.width !== px) q.style.width = px; });
@@ -4416,6 +4682,143 @@ function pedirQualidades() {
     ws.send(JSON.stringify({ type: 'watch-quality', target: id, nivel, nitidez }));
   });
 }
+
+// ============================================================
+// CELULAR: abas, teclado, tela deitada e tela sempre acesa
+// O visual fica no CSS (bloco CELULAR); aqui so se decide em que situacao o
+// aparelho esta. No computador nada disto muda a pagina.
+// ============================================================
+function eCelular() { return document.documentElement.classList.contains('celular'); }
+
+// Tela estreita, ou baixa demais e de toque (celular deitado).
+const mqCelular = matchMedia('(max-width: 760px), (max-height: 500px) and (pointer: coarse)');
+let abaAtual = 'sala';
+let naoLidas = 0;
+let maiorAltura = 0, larguraMedida = 0;
+
+function mostrarAba(aba) {
+  abaAtual = aba;
+  document.documentElement.dataset.aba = aba;
+  document.querySelectorAll('#abas .aba').forEach(b => {
+    b.classList.toggle('sel', b.dataset.aba === aba);
+    b.setAttribute('aria-selected', b.dataset.aba === aba);
+  });
+  $('camPanel').classList.remove('on');
+  if (aba === 'chat') {
+    naoLidas = 0;
+    pintarNaoLidas();
+    $('chatMessages').scrollTop = $('chatMessages').scrollHeight;
+  }
+  arrumarDado();
+  agendarArrumar();
+}
+document.querySelectorAll('#abas .aba').forEach(b => b.addEventListener('click', () => mostrarAba(b.dataset.aba)));
+
+// O dado muda de lugar: ao lado do campo na aba do chat, na barra no resto.
+function arrumarDado() {
+  const dado = document.querySelector('.dadoctl');
+  const casa = eCelular() && abaAtual === 'chat' ? $('chatForm') : $('controls');
+  if (dado.parentElement !== casa) casa.prepend(dado);
+}
+
+function contarNaoLida() {
+  if (!eCelular() || abaAtual === 'chat') return;
+  naoLidas++;
+  pintarNaoLidas();
+}
+function pintarNaoLidas() {
+  $('avisoChat').textContent = naoLidas > 99 ? '99+' : naoLidas;
+  $('avisoChat').classList.toggle('on', naoLidas > 0);
+}
+
+function medirTela() {
+  const html = document.documentElement;
+  const vv = window.visualViewport;
+  const ativo = document.activeElement;
+  const digitando = !!(ativo && ativo.matches('input[type=text], input[type=password]'));
+  const girou = innerWidth !== larguraMedida;
+  if (girou) { larguraMedida = innerWidth; maiorAltura = 0; }
+  // O teclado encolhe a altura e faria um aparelho em pe parecer deitado (e um
+  // tablet parecer celular). Ele nunca muda a largura; girar sempre muda.
+  if (girou || !digitando) {
+    const era = eCelular();
+    html.classList.toggle('celular', mqCelular.matches);
+    html.classList.toggle('deitado', mqCelular.matches && innerWidth > innerHeight);
+    if (era !== eCelular()) {
+      naoLidas = 0;
+      pintarNaoLidas();
+      arrumarDado();
+      $('chatInput').placeholder = eCelular() ? 'Mensagem...' : 'Mensagem ou link de imagem/GIF...';
+      if (members.size) render();
+    }
+  }
+  if (vv && vv.scale > 1.05) return;   // zoom com os dedos: nao e o teclado
+  const altura = vv ? vv.height : innerHeight;
+  maiorAltura = Math.max(maiorAltura, altura);
+  html.classList.toggle('teclado', eCelular() && digitando && altura < maiorAltura * .8);
+  html.style.setProperty('--alt-app', Math.round(altura) + 'px');
+  html.style.setProperty('--topo-app', Math.round(vv ? vv.offsetTop : 0) + 'px');
+  if (digitando && abaAtual === 'chat') $('chatMessages').scrollTop = $('chatMessages').scrollHeight;
+  atualizarCinema();
+  agendarArrumar();
+}
+window.addEventListener('resize', medirTela);
+if (window.visualViewport) {
+  visualViewport.addEventListener('resize', medirTela);
+  visualViewport.addEventListener('scroll', medirTela);
+}
+document.addEventListener('focusin', medirTela);
+document.addEventListener('focusout', () => setTimeout(medirTela, 50));
+document.addEventListener('fullscreenchange', medirTela);
+
+// Cinema: com uma transmissao aberta, deitar o aparelho (ou pedir tela cheia)
+// deixa so o video. Um toque mostra a barra, que some sozinha.
+let barraTimer = null;
+function mostrarBarra(on) {
+  clearTimeout(barraTimer);
+  $('salaView').classList.toggle('barra', on);
+  if (on) barraTimer = setTimeout(() => $('salaView').classList.remove('barra'), 3500);
+}
+function atualizarCinema() {
+  const sala = $('salaView');
+  const cheia = document.fullscreenElement === sala;
+  // Voltou para a sala pela barra: a grade nao fica em tela cheia no celular.
+  if (eCelular() && cheia && mode !== 'foco') { document.exitFullscreen().catch(() => {}); return; }
+  const cinema = eCelular() && mode === 'foco' && (cheia || document.documentElement.classList.contains('deitado'));
+  if (sala.classList.contains('cinema') === cinema) return;
+  sala.classList.toggle('cinema', cinema);
+  mostrarBarra(cinema);
+}
+$('palco').addEventListener('click', e => {
+  if (!$('salaView').classList.contains('cinema') || e.target.closest('button, .camoverlay')) return;
+  mostrarBarra(!$('salaView').classList.contains('barra'));
+});
+$('focoBar').addEventListener('click', () => {
+  if ($('salaView').classList.contains('cinema')) mostrarBarra(true);
+});
+
+// Assistindo, ou com a camera ligada, a tela do celular nao apaga sozinha.
+let telaAcesa = null, pedindoAcesa = false;
+async function manterTelaAcesa() {
+  if (!navigator.wakeLock || pedindoAcesa) return;
+  const quero = eCelular() && !document.hidden && (assistindo.size > 0 || !!myCam);
+  if (!quero) { if (telaAcesa) telaAcesa.release().catch(() => {}); return; }
+  if (telaAcesa) return;
+  pedindoAcesa = true;
+  try {
+    telaAcesa = await navigator.wakeLock.request('screen');
+    telaAcesa.addEventListener('release', () => { telaAcesa = null; });
+  } catch { /* bateria fraca ou navegador recusou: segue sem */ }
+  pedindoAcesa = false;
+}
+setInterval(manterTelaAcesa, 5000);
+document.addEventListener('visibilitychange', manterTelaAcesa);
+
+// O que este navegador nao faz some da tela, em vez de dar erro ao tocar.
+document.documentElement.classList.toggle('sem-tela', !(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia));
+document.documentElement.classList.toggle('sem-pip', !document.pictureInPictureEnabled);
+mostrarAba('sala');
+medirTela();
 
 // ============================================================
 // Poeira de estrelas no fundo (Sparkles), atras de tudo, na tela toda.
